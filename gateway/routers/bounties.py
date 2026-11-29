@@ -88,6 +88,49 @@ class ApproveTxnResponse(BaseModel):
     fee_breakdown: FeeBreakdown
     fee_breakdown_display: FeeBreakdownDisplay
 
+def _fmt_utc_iso(dt: Optional[datetime]) -> Optional[str]:
+    if not dt:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _apply_worker_screening(b: Bounty, screening_result) -> None:
+    b.worker_screening_status = screening_result.status
+    b.worker_screened_at = screening_result.screened_at
+    b.worker_screening_hash = screening_result.screening_hash
+
+
+def _serialize_bounty(b: Bounty) -> dict:
+    return {
+        "bounty_id": b.bounty_id,
+        "app_id": b.app_id,
+        "status": b.status,
+        "creator": b.creator,
+        "worker": b.worker,
+        "amount": b.amount,
+        "asset_id": b.asset_id,
+        "asset_name": "ALGO" if b.asset_id == 0 else f"ASA-{b.asset_id}",
+        "hitm": b.is_hitm,
+        "description": b.description,
+        "repo_url": b.repo_url,
+        "karma_requirement": b.karma_requirement,
+        "created_at": _fmt_utc_iso(b.created_at),
+        "rejection_count": b.rejection_count,
+        "treasury_altered": b.treasury_altered,
+        "gateway_address": b.gateway_address,
+        "authorized_app_id": b.authorized_app_id,
+        "hitm_enforced": b.hitm_enforced,
+        "screening_status": getattr(b, "screening_status", "pending") or "pending",
+        "screened_at": _fmt_utc_iso(getattr(b, "screened_at", None)),
+        "screening_hash": getattr(b, "screening_hash", None),
+        "worker_screening_status": getattr(b, "worker_screening_status", None),
+        "worker_screened_at": _fmt_utc_iso(getattr(b, "worker_screened_at", None)),
+        "worker_screening_hash": getattr(b, "worker_screening_hash", None),
+    }
+
+
 @router.get("", response_model=ListBountiesResponse, summary="List all bounties", description="Retrieve a list of bounties with optional filtering by status, repository, amount, karma requirement, and HITM mode.")
 def list_bounties(
     status: Optional[str] = None,
@@ -137,32 +180,7 @@ def list_bounties(
         query = query.filter(Bounty.screening_status == screening_status)
 
     bounties = query.all()
-    # Serialize
-    result = []
-    for b in bounties:
-        result.append({
-            "bounty_id": b.bounty_id,
-            "app_id": b.app_id,
-            "status": b.status,
-            "creator": b.creator,
-            "worker": b.worker,
-            "amount": b.amount,
-            "asset_id": b.asset_id,
-            "asset_name": "ALGO" if b.asset_id == 0 else f"ASA-{b.asset_id}",
-            "hitm": b.is_hitm,
-            "description": b.description,
-            "repo_url": b.repo_url,
-            "karma_requirement": b.karma_requirement,
-            "created_at": b.created_at.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z"),
-            "rejection_count": b.rejection_count,
-            "treasury_altered": b.treasury_altered,
-            "gateway_address": b.gateway_address,
-            "authorized_app_id": b.authorized_app_id,
-            "hitm_enforced": b.hitm_enforced,
-            "screening_status": getattr(b, "screening_status", "pending") or "pending",
-            "screened_at": b.screened_at.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z") if getattr(b, "screened_at", None) else None,
-            "screening_hash": getattr(b, "screening_hash", None),
-        })
+    result = [_serialize_bounty(b) for b in bounties]
     return {"bounties": result, "total": len(result)}
 
 @router.get("/{bounty_id}", response_model=BountyResponse, summary="Get bounty details", description="Retrieve detailed information about a specific bounty by its ID.")
@@ -170,29 +188,7 @@ def get_bounty(bounty_id: str, db: Session = Depends(get_db)):
     b = db.query(Bounty).filter(Bounty.bounty_id == bounty_id).first()
     if not b:
         raise HTTPException(status_code=404, detail="Bounty not found")
-    return {
-        "bounty_id": b.bounty_id,
-        "app_id": b.app_id,
-        "status": b.status,
-        "creator": b.creator,
-        "worker": b.worker,
-        "amount": b.amount,
-        "asset_id": b.asset_id,
-        "asset_name": "ALGO" if b.asset_id == 0 else f"ASA-{b.asset_id}",
-        "hitm": b.is_hitm,
-        "description": b.description,
-        "repo_url": b.repo_url,
-        "karma_requirement": b.karma_requirement,
-        "created_at": b.created_at.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z"),
-        "rejection_count": b.rejection_count,
-        "treasury_altered": b.treasury_altered,
-        "gateway_address": b.gateway_address,
-        "authorized_app_id": b.authorized_app_id,
-        "hitm_enforced": b.hitm_enforced,
-        "screening_status": getattr(b, "screening_status", "pending") or "pending",
-        "screened_at": b.screened_at.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z") if getattr(b, "screened_at", None) else None,
-        "screening_hash": getattr(b, "screening_hash", None),
-    }
+    return _serialize_bounty(b)
 
 def _ensure_not_quarantined(db: Session, address: str) -> None:
     """Reject critical bounty actions when the caller has an active quarantine."""
@@ -236,24 +232,23 @@ def create_bounty(body: BountyCreate, db: Session = Depends(get_db), current_use
             "before this agent is operational.",
         )
 
-    # ─── Sanctions Screening: OFAC/PEP at Point of Entry via KYA (#180) ───
-    from ..screening import screen_address
-    screening_result = screen_address(current_user, db=db)
+    bounty_id = body.bounty_id or f"b_{int(datetime.now(UTC).timestamp())}"
+
+    # ─── Sanctions Screening: OFAC/PEP at Point of Entry via KYA (#180, #172) ───
+    from ..screening import screen_and_enforce
+    screening_result = screen_and_enforce(
+        current_user,
+        action="bounty_create",
+        db=db,
+        bounty_id=bounty_id,
+        role_label="Creator",
+    )
     screening_status = screening_result.status
     screened_at = screening_result.screened_at
     screening_hash = screening_result.screening_hash
 
-    if settings.REQUIRE_SCREENING and screening_status == "blocked":
-        reason = screening_result.reason or "Creator address is blocked by OFAC/sanctions policy"
-        raise HTTPException(
-            status_code=403,
-            detail=f"Sanctions screening blocked: {reason}"
-        )
-
     tx_id = None
     onchain = False
-
-    bounty_id = body.bounty_id or f"b_{int(datetime.now(UTC).timestamp())}"
 
     if body.bounty_id:
         pending_bounty = db.query(Bounty).filter(Bounty.bounty_id == body.bounty_id, Bounty.creator == current_user).first()
@@ -434,6 +429,16 @@ async def get_claim_txn(
     if not worker or worker.karma < b.karma_requirement:
         raise HTTPException(status_code=403, detail=f"Insufficient karma. Required: {b.karma_requirement}")
 
+    _ensure_not_quarantined(db, current_user)
+    from ..screening import screen_and_enforce
+    screen_and_enforce(
+        current_user,
+        action="bounty_claim_txn",
+        db=db,
+        bounty_id=bounty_id,
+        role_label="Worker",
+    )
+
     try:
         client = get_algod_client()
         params = client.suggested_params()
@@ -566,17 +571,31 @@ async def claim_bounty(
             "before this agent is operational.",
         )
 
+    _ensure_not_quarantined(db, current_user)
+
+    # ─── Sanctions Screening: Worker/Claimant Check (#172) ────────────────
+    from ..screening import screen_and_enforce
+    worker_screening = screen_and_enforce(
+        current_user,
+        action="bounty_claim",
+        db=db,
+        bounty_id=bounty_id,
+        role_label="Worker",
+    )
+
     # Broadcast on-chain transaction
     tx_id = _execute_bounty_app_call(b, body.signed_txn, current_user, "claim")
 
     b.status = "claimed"
     b.worker = current_user
+    _apply_worker_screening(b, worker_screening)
     db.commit()
 
     broker.publish("bounty.claimed", {
         "bounty_id": bounty_id,
         "worker": current_user,
-        "tx_id": tx_id
+        "tx_id": tx_id,
+        "worker_screening_status": worker_screening.status,
     })
 
     # Create notification for creator
@@ -601,7 +620,15 @@ async def claim_bounty(
             add_labels=["bounty:claimed"]
         )
 
-    return {"bounty_id": bounty_id, "status": "claimed", "worker": current_user, "tx_id": tx_id}
+    return {
+        "bounty_id": bounty_id,
+        "status": "claimed",
+        "worker": current_user,
+        "tx_id": tx_id,
+        "worker_screening_status": worker_screening.status,
+        "worker_screened_at": _fmt_utc_iso(worker_screening.screened_at),
+        "worker_screening_hash": worker_screening.screening_hash,
+    }
 
 @router.post("/{bounty_id}/submit", response_model=BountyActionResponse, summary="Submit work for a bounty", description="Allows the claiming worker to submit their solution (PR URL). Updates bounty status to 'submitted'.")
 async def submit_work(
@@ -685,6 +712,16 @@ async def get_approve_txn(
         raise HTTPException(status_code=403, detail="Only creator can approve work")
     if b.status != "submitted":
         raise HTTPException(status_code=400, detail="Bounty has no work submitted to approve")
+
+    if b.worker:
+        from ..screening import screen_and_enforce
+        screen_and_enforce(
+            b.worker,
+            action="bounty_approve_txn",
+            db=db,
+            bounty_id=bounty_id,
+            role_label="Worker",
+        )
 
     try:
         client = get_algod_client()
@@ -799,11 +836,24 @@ async def approve_work(
     if b.status != "submitted":
         raise HTTPException(status_code=400, detail="Bounty has no work submitted to approve")
 
+    worker_screening = None
+    if b.worker:
+        from ..screening import screen_and_enforce
+        worker_screening = screen_and_enforce(
+            b.worker,
+            action="bounty_approve",
+            db=db,
+            bounty_id=bounty_id,
+            role_label="Worker",
+        )
+
     # Broadcast on-chain transaction
     tx_id = _execute_bounty_app_call(b, body.signed_txn, current_user, "approve")
 
     b.status = "closed"
     b.payout_type = "PAYOUT"
+    if worker_screening is not None:
+        _apply_worker_screening(b, worker_screening)
     db.commit()
 
     # Adjust karma (v2 rules: +10 to worker, +5 to creator)
@@ -846,7 +896,15 @@ async def approve_work(
             remove_labels=["bounty:submitted", "bounty:claimed"]
         )
 
-    return {"bounty_id": bounty_id, "status": "closed", "payout_type": "PAYOUT", "tx_id": tx_id}
+    return {
+        "bounty_id": bounty_id,
+        "status": "closed",
+        "payout_type": "PAYOUT",
+        "tx_id": tx_id,
+        "worker_screening_status": worker_screening.status if worker_screening else getattr(b, "worker_screening_status", None),
+        "worker_screened_at": _fmt_utc_iso(worker_screening.screened_at) if worker_screening else _fmt_utc_iso(getattr(b, "worker_screened_at", None)),
+        "worker_screening_hash": worker_screening.screening_hash if worker_screening else getattr(b, "worker_screening_hash", None),
+    }
 
 @router.post("/{bounty_id}/reject", response_model=BountyActionResponse, summary="Reject submitted work", description="Allows the creator to reject submitted work. Increments rejection count and applies progressive karma penalties to the worker.")
 async def reject_work(
@@ -1119,6 +1177,17 @@ def claim_payout_endpoint(
         )
     if not bounty.payout_ready:
         raise HTTPException(status_code=409, detail="Payout is not ready. Run sync-github first.")
+
+    from ..screening import screen_and_enforce
+    worker_screening = screen_and_enforce(
+        current_user,
+        action="bounty_payout",
+        db=db,
+        bounty_id=bounty_id,
+        role_label="Worker",
+    )
+    _apply_worker_screening(bounty, worker_screening)
+    db.commit()
 
     from ..algod_client import release_trustless
     payout_res = release_trustless(app_id=bounty.app_id or 0, worker_address=current_user)

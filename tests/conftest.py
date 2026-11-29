@@ -58,6 +58,10 @@ def clean_db():
             db.execute(Base.metadata.tables['sync_records'].delete())
         if 'agents' in Base.metadata.tables:
             db.execute(Base.metadata.tables['agents'].delete())
+        if 'user_blacklist' in Base.metadata.tables:
+            db.execute(Base.metadata.tables['user_blacklist'].delete())
+        if 'screening_audit_logs' in Base.metadata.tables:
+            db.execute(Base.metadata.tables['screening_audit_logs'].delete())
         if 'webhook_delivery_records' in Base.metadata.tables:
             db.execute(Base.metadata.tables['webhook_delivery_records'].delete())
         db.commit()

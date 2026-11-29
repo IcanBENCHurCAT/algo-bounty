@@ -16,7 +16,11 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .dependencies import get_db
-from .schemas import ScreeningRequest, ScreeningResponse
+from .schemas import (
+    ScreeningRequest,
+    ScreeningResponse,
+    ScreeningAuditHistoryResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -356,6 +360,73 @@ async def screen_address_async(
         return evaluate_locally(norm_address, db=db)
 
 
+# ─── Immutable Audit Logging & Policy Enforcement (Legal #172) ──────────
+
+
+def _format_utc_iso(dt: datetime) -> str:
+    """Format a datetime as a UTC ISO-8601 string with Z suffix."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def record_screening_audit(
+    db: Optional[Session],
+    result: ScreeningResult,
+    action: str,
+    bounty_id: Optional[str] = None,
+) -> Optional[Any]:
+    """Append an immutable screening audit record for compliance traceability."""
+    if db is None:
+        return None
+    from .database import ScreeningAuditLog
+
+    try:
+        entry = ScreeningAuditLog(
+            address=result.address.strip(),
+            action=action,
+            bounty_id=bounty_id,
+            status=result.status,
+            sanctions_match=bool(result.sanctions_match),
+            pep_match=bool(result.pep_match),
+            risk_score=float(result.risk_score),
+            reason=result.reason,
+            screening_hash=result.screening_hash,
+            screened_at=result.screened_at,
+        )
+        db.add(entry)
+        db.commit()
+        return entry
+    except Exception as exc:
+        logger.warning(f"Failed to persist screening audit log: {exc}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return None
+
+
+def screen_and_enforce(
+    address: str,
+    *,
+    action: str,
+    db: Optional[Session] = None,
+    bounty_id: Optional[str] = None,
+    role_label: str = "Address",
+) -> ScreeningResult:
+    """Run OFAC/PEP screening, persist an immutable audit log, and enforce REQUIRE_SCREENING."""
+    result = screen_address(address, db=db)
+    record_screening_audit(db, result, action=action, bounty_id=bounty_id)
+
+    if settings.REQUIRE_SCREENING and result.status == SCREENING_STATUS_BLOCKED:
+        reason = result.reason or f"{role_label} address is blocked by OFAC/sanctions policy"
+        raise HTTPException(
+            status_code=403,
+            detail=f"Sanctions screening blocked: {reason}",
+        )
+    return result
+
+
 # ─── FastAPI Router for KYA Screening Endpoints ─────────────────────────
 
 router = APIRouter(prefix="/api/v1/screening", tags=["screening"])
@@ -364,6 +435,7 @@ router = APIRouter(prefix="/api/v1/screening", tags=["screening"])
 @router.post("/screen", response_model=ScreeningResponse, summary="Screen an address against OFAC/sanctions lists")
 def api_screen_address(req: ScreeningRequest, db: Session = Depends(get_db)):
     result = screen_address(req.address.strip(), db=db)
+    record_screening_audit(db, result, action="manual_screen")
     return {
         "status": result.status,
         "address": result.address,
@@ -374,6 +446,40 @@ def api_screen_address(req: ScreeningRequest, db: Session = Depends(get_db)):
         "risk_score": result.risk_score,
         "reason": result.reason,
     }
+
+
+@router.get(
+    "/audit/{address}",
+    response_model=ScreeningAuditHistoryResponse,
+    summary="List immutable screening audit history for an address",
+)
+def api_get_screening_audit(address: str, db: Session = Depends(get_db)):
+    from .database import ScreeningAuditLog
+
+    norm_addr = address.strip()
+    rows = (
+        db.query(ScreeningAuditLog)
+        .filter(func.upper(func.trim(ScreeningAuditLog.address)) == norm_addr.upper())
+        .order_by(ScreeningAuditLog.screened_at.desc(), ScreeningAuditLog.id.desc())
+        .all()
+    )
+    records = [
+        {
+            "id": row.id,
+            "address": row.address,
+            "action": row.action,
+            "bounty_id": row.bounty_id,
+            "status": row.status,
+            "sanctions_match": bool(row.sanctions_match),
+            "pep_match": bool(row.pep_match),
+            "risk_score": float(row.risk_score),
+            "reason": row.reason,
+            "screening_hash": row.screening_hash,
+            "screened_at": _format_utc_iso(row.screened_at),
+        }
+        for row in rows
+    ]
+    return {"address": norm_addr, "records": records, "total": len(records)}
 
 
 @router.get("/{address}", response_model=ScreeningResponse, summary="Lookup screening status for an address")

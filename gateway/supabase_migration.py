@@ -311,7 +311,10 @@ CREATE TABLE IF NOT EXISTS bounties (
     hitm_enforced     BOOLEAN DEFAULT FALSE,
     screening_status  VARCHAR DEFAULT 'pending',
     screened_at       TIMESTAMPTZ,
-    screening_hash    VARCHAR
+    screening_hash    VARCHAR,
+    worker_screening_status VARCHAR DEFAULT 'pending',
+    worker_screened_at      TIMESTAMPTZ,
+    worker_screening_hash   VARCHAR
 );
 
 -- GitHub Pull Requests linked to bounties
@@ -372,6 +375,25 @@ CREATE TABLE IF NOT EXISTS webhook_delivery_records (
     status       VARCHAR DEFAULT 'success'
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_delivery_delivery_id ON webhook_delivery_records (delivery_id);
+
+-- Immutable audit log for sanctions/PEP screening checks (Legal #172)
+CREATE TABLE IF NOT EXISTS screening_audit_logs (
+    id              SERIAL PRIMARY KEY,
+    address         VARCHAR NOT NULL,
+    action          VARCHAR NOT NULL,
+    bounty_id       VARCHAR,
+    status          VARCHAR NOT NULL,
+    sanctions_match BOOLEAN DEFAULT FALSE NOT NULL,
+    pep_match       BOOLEAN DEFAULT FALSE NOT NULL,
+    risk_score      DOUBLE PRECISION DEFAULT 0.0 NOT NULL,
+    reason          TEXT,
+    screening_hash  VARCHAR NOT NULL,
+    screened_at     TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+    created_at      TIMESTAMPTZ DEFAULT NOW() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_screening_audit_address     ON screening_audit_logs (address);
+CREATE INDEX IF NOT EXISTS idx_screening_audit_bounty_id   ON screening_audit_logs (bounty_id);
+CREATE INDEX IF NOT EXISTS idx_screening_audit_screened_at ON screening_audit_logs (screened_at);
 """
 
 
@@ -529,6 +551,9 @@ class Bounty(Base):
     screening_status = Column(String, default="pending", nullable=False)
     screened_at = Column(DateTime, nullable=True)
     screening_hash = Column(String, nullable=True)
+    worker_screening_status = Column(String, default="pending", nullable=True)
+    worker_screened_at = Column(DateTime, nullable=True)
+    worker_screening_hash = Column(String, nullable=True)
 
 
 class AccountQuarantine(Base):
@@ -613,6 +638,27 @@ class WebhookDeliveryRecord(Base):
         DateTime, default=lambda: datetime.now(timezone.utc), nullable=False
     )
     status = Column(String, default="success", nullable=False)
+
+
+class ScreeningAuditLog(Base):
+    """Append-only immutable audit log of OFAC/PEP screening checks (Legal #172)."""
+    __tablename__ = "screening_audit_logs"
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    address = Column(String, index=True, nullable=False)
+    action = Column(String, index=True, nullable=False)
+    bounty_id = Column(String, index=True, nullable=True)
+    status = Column(String, index=True, nullable=False)
+    sanctions_match = Column(Boolean, default=False, nullable=False)
+    pep_match = Column(Boolean, default=False, nullable=False)
+    risk_score = Column(Float, default=0.0, nullable=False)
+    reason = Column(String, nullable=True)
+    screening_hash = Column(String, nullable=False)
+    screened_at = Column(
+        DateTime, default=lambda: datetime.now(timezone.utc), index=True, nullable=False
+    )
+    created_at = Column(
+        DateTime, default=lambda: datetime.now(timezone.utc), nullable=False
+    )
 
 
 # ─── Terms of Service (Legal #171) ──────────────────────────────

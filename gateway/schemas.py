@@ -242,6 +242,9 @@ class BountyResponse(BaseModel):
     screening_status: Optional[str] = "pending"
     screened_at: Optional[str] = None
     screening_hash: Optional[str] = None
+    worker_screening_status: Optional[str] = None
+    worker_screened_at: Optional[str] = None
+    worker_screening_hash: Optional[str] = None
 
 
 class ListBountiesResponse(BaseModel):
@@ -265,6 +268,9 @@ class BountyActionResponse(BaseModel):
     tx_id: Optional[str] = None
     payout_type: Optional[str] = None
     rejection_count: Optional[int] = None
+    worker_screening_status: Optional[str] = None
+    worker_screened_at: Optional[str] = None
+    worker_screening_hash: Optional[str] = None
 
 class BountyOnchainResponse(BaseModel):
     bounty_id: str
@@ -349,3 +355,23 @@ class ScreeningResponse(BaseModel):
     pep_match: bool = False
     risk_score: float = 0.0
     reason: Optional[str] = None
+
+
+class ScreeningAuditRecord(BaseModel):
+    id: int
+    address: str
+    action: str
+    bounty_id: Optional[str] = None
+    status: str
+    sanctions_match: bool = False
+    pep_match: bool = False
+    risk_score: float = 0.0
+    reason: Optional[str] = None
+    screening_hash: str
+    screened_at: str
+
+
+class ScreeningAuditHistoryResponse(BaseModel):
+    address: str
+    records: list[ScreeningAuditRecord]
+    total: int
