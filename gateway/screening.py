@@ -406,6 +406,32 @@ def record_screening_audit(
         return None
 
 
+def resolve_worker_screening_target(worker_identifier: str, db: Optional[Session] = None) -> str:
+    """Resolve a bounty worker identifier (wallet address or GitHub username) to its wallet address."""
+    norm = (worker_identifier or "").strip()
+    if not norm or db is None:
+        return norm
+
+    from .database import Agent
+
+    by_address = db.query(Agent).filter(Agent.address == norm).first()
+    if by_address:
+        return by_address.address
+
+    by_github = (
+        db.query(Agent)
+        .filter(
+            Agent.github_username.isnot(None),
+            func.lower(Agent.github_username) == norm.lower(),
+        )
+        .first()
+    )
+    if by_github and by_github.address:
+        return by_github.address
+
+    return norm
+
+
 def screen_and_enforce(
     address: str,
     *,

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from gateway.config import settings
-from gateway.database import Agent, Bounty, ScreeningAuditLog
+from gateway.database import Agent, Bounty, GitHubPR, ScreeningAuditLog
 from gateway.github import handle_pr_event
 from gateway.screening import (
     SCREENING_STATUS_BLOCKED,
@@ -505,3 +505,223 @@ def test_screening_audit_history_endpoint_preserves_immutable_trail(client, db_s
         lookup_res = client.get("/api/v1/screening/CLEAN_WALLET_123")
     assert lookup_res.status_code == 200
     assert lookup_res.json()["status"] == SCREENING_STATUS_PASSED
+
+
+@pytest.mark.asyncio
+async def test_webhook_auto_claim_blocks_sanctioned_linked_worker(db_session):
+    db_session.add(
+        Agent(
+            address="SANCTIONED_WORKER_172",
+            github_username="Clean-GH",
+            karma=40,
+            steward_name="Steward",
+            steward_email="s@example.com",
+            steward_verified=True,
+        )
+    )
+    db_session.add(
+        Bounty(
+            bounty_id="b_888",
+            app_id=888111,
+            status="open",
+            creator="CREATOR_ADDR",
+            amount=1_000_000,
+            repo_url="https://github.com/owner/repo",
+        )
+    )
+    db_session.commit()
+
+    payload = {
+        "action": "opened",
+        "pull_request": {
+            "number": 88,
+            "title": "Fix ALGO-888",
+            "body": "Fixes ALGO-888",
+            "state": "open",
+            "user": {"login": "clean-gh"},
+            "head": {"sha": "abc1234", "repo": {"html_url": "https://github.com/owner/repo"}},
+        },
+        "repository": {"html_url": "https://github.com/owner/repo"},
+    }
+
+    def fake_screen(address, db=None, **kwargs):
+        if address == "SANCTIONED_WORKER_172":
+            return _make_result(
+                address,
+                SCREENING_STATUS_BLOCKED,
+                sanctions_match=True,
+                risk_score=1.0,
+                reason="OFAC SDN linked wallet match",
+            )
+        return _make_result(address, SCREENING_STATUS_PASSED)
+
+    with patch.object(settings, "REQUIRE_SCREENING", True), patch(
+        "gateway.screening.screen_address", side_effect=fake_screen
+    ), patch(
+        "gateway.github.post_github_comment_and_labels", new_callable=AsyncMock
+    ) as mock_comment:
+        await handle_pr_event(db_session, payload)
+
+    mock_comment.assert_awaited_once()
+    assert "Sanctions Screening" in mock_comment.await_args.kwargs["comment"]
+
+    bounty = db_session.query(Bounty).filter(Bounty.bounty_id == "b_888").first()
+    assert bounty.status == "open"
+    assert bounty.worker is None
+
+    linked_pr = db_session.query(GitHubPR).filter(GitHubPR.bounty_id == "b_888").first()
+    assert linked_pr is None
+
+    audit = (
+        db_session.query(ScreeningAuditLog)
+        .filter(
+            ScreeningAuditLog.bounty_id == "b_888",
+            ScreeningAuditLog.action == "webhook_claim",
+        )
+        .first()
+    )
+    assert audit is not None
+    assert audit.address == "SANCTIONED_WORKER_172"
+    assert audit.status == SCREENING_STATUS_BLOCKED
+
+
+@pytest.mark.asyncio
+async def test_webhook_auto_claim_stores_resolved_wallet_for_clean_linked_worker(db_session):
+    db_session.add(
+        Agent(
+            address="CLEAN_LINKED_WALLET",
+            github_username="clean-dev",
+            karma=40,
+            steward_name="Steward",
+            steward_email="s@example.com",
+            steward_verified=True,
+        )
+    )
+    db_session.add(
+        Bounty(
+            bounty_id="b_890",
+            app_id=890111,
+            status="open",
+            creator="CREATOR_ADDR",
+            amount=1_000_000,
+            repo_url="https://github.com/owner/repo",
+        )
+    )
+    db_session.commit()
+
+    payload = {
+        "action": "opened",
+        "pull_request": {
+            "number": 90,
+            "title": "Fix ALGO-890",
+            "body": "Fixes ALGO-890",
+            "state": "open",
+            "user": {"login": "clean-dev"},
+            "head": {"sha": "def5678", "repo": {"html_url": "https://github.com/owner/repo"}},
+        },
+        "repository": {"html_url": "https://github.com/owner/repo"},
+    }
+
+    with patch.object(settings, "REQUIRE_SCREENING", True), patch(
+        "gateway.screening.screen_address",
+        side_effect=lambda addr, **kw: _make_result(addr, SCREENING_STATUS_PASSED, reason="Clean"),
+    ), patch(
+        "gateway.github.post_github_comment_and_labels", new_callable=AsyncMock
+    ), patch(
+        "gateway.github._set_commit_status", new_callable=AsyncMock
+    ):
+        await handle_pr_event(db_session, payload)
+
+    bounty = db_session.query(Bounty).filter(Bounty.bounty_id == "b_890").first()
+    assert bounty.status == "claimed"
+    assert bounty.worker == "CLEAN_LINKED_WALLET"
+    assert bounty.worker_screening_status == SCREENING_STATUS_PASSED
+
+    audit = (
+        db_session.query(ScreeningAuditLog)
+        .filter(
+            ScreeningAuditLog.bounty_id == "b_890",
+            ScreeningAuditLog.action == "webhook_claim",
+        )
+        .first()
+    )
+    assert audit is not None
+    assert audit.address == "CLEAN_LINKED_WALLET"
+    assert audit.status == SCREENING_STATUS_PASSED
+
+
+def test_approve_and_approve_txn_block_sanctioned_worker_stored_as_github_username(client, db_session):
+    db_session.add(
+        Agent(
+            address="CREATOR_ADDR",
+            karma=50,
+            steward_name="Stew C",
+            steward_email="c@example.com",
+            steward_verified=True,
+        )
+    )
+    db_session.add(
+        Agent(
+            address="SANCTIONED_WORKER_172",
+            github_username="clean-gh",
+            karma=40,
+            steward_name="Steward",
+            steward_email="s@example.com",
+            steward_verified=True,
+        )
+    )
+    db_session.add(
+        Bounty(
+            bounty_id="b_889",
+            app_id=555111,
+            status="submitted",
+            creator="CREATOR_ADDR",
+            worker="clean-gh",
+            amount=1_000_000,
+            repo_url="https://github.com/owner/repo",
+        )
+    )
+    db_session.commit()
+
+    creator_token = get_auth_token(client, "CREATOR_ADDR")
+
+    def fake_screen(address, db=None, **kwargs):
+        if address == "SANCTIONED_WORKER_172":
+            return _make_result(
+                address,
+                SCREENING_STATUS_BLOCKED,
+                sanctions_match=True,
+                risk_score=1.0,
+                reason="OFAC SDN linked wallet match",
+            )
+        return _make_result(address, SCREENING_STATUS_PASSED, reason="Clean")
+
+    with patch.object(settings, "REQUIRE_SCREENING", True), patch(
+        "gateway.screening.screen_address", side_effect=fake_screen
+    ):
+        txn_res = client.post(
+            "/api/v1/bounties/b_889/approve/txn",
+            headers={"Authorization": f"Bearer {creator_token}"},
+        )
+        assert txn_res.status_code == 403
+
+        approve_res = client.post(
+            "/api/v1/bounties/b_889/approve",
+            json={"signed_txn": ""},
+            headers={"Authorization": f"Bearer {creator_token}"},
+        )
+        assert approve_res.status_code == 403
+
+    bounty = db_session.query(Bounty).filter(Bounty.bounty_id == "b_889").first()
+    assert bounty.status == "submitted"
+
+    audits = (
+        db_session.query(ScreeningAuditLog)
+        .filter(ScreeningAuditLog.bounty_id == "b_889")
+        .order_by(ScreeningAuditLog.id.asc())
+        .all()
+    )
+    assert [(a.action, a.address, a.status) for a in audits] == [
+        ("bounty_approve_txn", "SANCTIONED_WORKER_172", SCREENING_STATUS_BLOCKED),
+        ("bounty_approve", "SANCTIONED_WORKER_172", SCREENING_STATUS_BLOCKED),
+    ]
