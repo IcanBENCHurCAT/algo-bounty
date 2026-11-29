@@ -2704,6 +2704,48 @@
         }
       }
     },
+    "/api/v1/screening/audit/{address}": {
+      "get": {
+        "tags": [
+          "screening"
+        ],
+        "summary": "List immutable screening audit history for an address",
+        "operationId": "api_get_screening_audit_api_v1_screening_audit__address__get",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Address"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningAuditHistoryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/screening/{address}": {
       "get": {
         "tags": [
@@ -3307,6 +3349,39 @@
               }
             ],
             "title": "Rejection Count"
+          },
+          "worker_screening_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Screening Status"
+          },
+          "worker_screened_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Screened At"
+          },
+          "worker_screening_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Screening Hash"
           }
         },
         "type": "object",
@@ -3785,6 +3860,39 @@
               }
             ],
             "title": "Screening Hash"
+          },
+          "worker_screening_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Screening Status"
+          },
+          "worker_screened_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Screened At"
+          },
+          "worker_screening_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Screening Hash"
           }
         },
         "type": "object",
@@ -4391,6 +4499,107 @@
           "action"
         ],
         "title": "QuarantineResolveRequest"
+      },
+      "ScreeningAuditHistoryResponse": {
+        "properties": {
+          "address": {
+            "type": "string",
+            "title": "Address"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ScreeningAuditRecord"
+            },
+            "type": "array",
+            "title": "Records"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "address",
+          "records",
+          "total"
+        ],
+        "title": "ScreeningAuditHistoryResponse"
+      },
+      "ScreeningAuditRecord": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "address": {
+            "type": "string",
+            "title": "Address"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "bounty_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bounty Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "sanctions_match": {
+            "type": "boolean",
+            "title": "Sanctions Match",
+            "default": false
+          },
+          "pep_match": {
+            "type": "boolean",
+            "title": "Pep Match",
+            "default": false
+          },
+          "risk_score": {
+            "type": "number",
+            "title": "Risk Score",
+            "default": 0.0
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "screening_hash": {
+            "type": "string",
+            "title": "Screening Hash"
+          },
+          "screened_at": {
+            "type": "string",
+            "title": "Screened At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "address",
+          "action",
+          "status",
+          "screening_hash",
+          "screened_at"
+        ],
+        "title": "ScreeningAuditRecord"
       },
       "ScreeningRequest": {
         "properties": {

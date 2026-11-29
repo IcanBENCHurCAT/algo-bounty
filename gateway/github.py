@@ -687,6 +687,37 @@ async def handle_pr_event(db: Session, payload: dict):
                             await post_github_comment_and_labels(bounty.repo_url, int(issue_number), comment=comment_text)
                             continue
 
+                    from .screening import (
+                        SCREENING_STATUS_BLOCKED,
+                        record_screening_audit,
+                        screen_address,
+                    )
+
+                    worker_screening = screen_address(recipient_addr, db=db)
+                    record_screening_audit(
+                        db,
+                        worker_screening,
+                        action="webhook_payout",
+                        bounty_id=bounty.bounty_id,
+                    )
+                    bounty.worker_screening_status = worker_screening.status
+                    bounty.worker_screened_at = worker_screening.screened_at
+                    bounty.worker_screening_hash = worker_screening.screening_hash
+
+                    if settings.REQUIRE_SCREENING and worker_screening.status == SCREENING_STATUS_BLOCKED:
+                        db.commit()
+                        logger.warning(
+                            f"[COMPLIANCE] Auto-release blocked for bounty {bounty.bounty_id}: "
+                            f"worker '{recipient_addr}' failed OFAC/sanctions screening ({worker_screening.reason})."
+                        )
+                        comment_text = (
+                            f"🚫 **Auto-Release Blocked by Sanctions Screening**\n\n"
+                            f"PR #{pr_number} has been merged, but trustless payout to `{recipient_addr}` was blocked by OFAC/sanctions policy.\n"
+                            + (f"- **Reason**: {worker_screening.reason}" if worker_screening.reason else "")
+                        )
+                        await post_github_comment_and_labels(bounty.repo_url, int(issue_number), comment=comment_text)
+                        continue
+
                     tx_id = None
                     if bounty.app_id:
                         payout_result = release_trustless(
