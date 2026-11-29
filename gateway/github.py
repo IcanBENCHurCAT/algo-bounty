@@ -9,7 +9,7 @@ import jwt
 import time
 from typing import Optional
 from datetime import datetime, UTC
-from sqlalchemy import or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 from .database import Bounty, GitHubPR, Notification, Agent
 from .algod_client import NODE_ENV, release_trustless
@@ -557,9 +557,15 @@ async def handle_pr_event(db: Session, payload: dict):
     existing_pr_bounty_ids = {pr.bounty_id for pr in existing_prs}
 
     worker_agent = None
-    if action == "closed" and pr.get("merged") is True:
+    if author:
         worker_agent = db.query(Agent).filter(
-            or_(Agent.github_username == author, Agent.address == author)
+            or_(
+                and_(
+                    Agent.github_username.isnot(None),
+                    func.lower(Agent.github_username) == author.lower(),
+                ),
+                Agent.address == author,
+            )
         ).first()
 
     for issue_number in issue_numbers:
@@ -589,7 +595,41 @@ async def handle_pr_event(db: Session, payload: dict):
                 f"Rejecting unauthorized transition attempt."
             )
             continue
-            
+
+        claim_screening = None
+        if action in ["opened", "synchronize"] and bounty.status == "open":
+            claim_target = worker_agent.address if worker_agent else (author or "")
+            if claim_target:
+                from .screening import (
+                    SCREENING_STATUS_BLOCKED,
+                    record_screening_audit,
+                    screen_address,
+                )
+
+                claim_screening = screen_address(claim_target, db=db)
+                record_screening_audit(
+                    db,
+                    claim_screening,
+                    action="webhook_claim",
+                    bounty_id=bounty.bounty_id,
+                )
+                if settings.REQUIRE_SCREENING and claim_screening.status == SCREENING_STATUS_BLOCKED:
+                    logger.warning(
+                        f"[COMPLIANCE] Auto-claim blocked for bounty {bounty.bounty_id}: "
+                        f"worker '{claim_target}' failed OFAC/sanctions screening ({claim_screening.reason})."
+                    )
+                    comment_text = (
+                        f"🚫 **Auto-Claim Blocked by Sanctions Screening**\n\n"
+                        f"PR #{pr_number} by @{author} cannot auto-claim this bounty because `{claim_target}` was blocked by OFAC/sanctions policy.\n"
+                        + (f"- **Reason**: {claim_screening.reason}" if claim_screening.reason else "")
+                    )
+                    await post_github_comment_and_labels(
+                        bounty.repo_url,
+                        int(issue_number),
+                        comment=comment_text,
+                    )
+                    continue
+
         if bounty_id not in existing_pr_bounty_ids:
             new_pr = GitHubPR(
                 pr_number=pr_number,
@@ -606,7 +646,11 @@ async def handle_pr_event(db: Session, payload: dict):
             # If bounty is open, auto-claim it for this worker if not already claimed
             if bounty.status == "open":
                 bounty.status = "claimed"
-                bounty.worker = author  # Map github username as mock worker address (or link via DB)
+                bounty.worker = worker_agent.address if worker_agent else author
+                if claim_screening is not None:
+                    bounty.worker_screening_status = claim_screening.status
+                    bounty.worker_screened_at = claim_screening.screened_at
+                    bounty.worker_screening_hash = claim_screening.screening_hash
                 db.commit()
                 
                 comment_text = (

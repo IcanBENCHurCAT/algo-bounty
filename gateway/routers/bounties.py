@@ -714,9 +714,10 @@ async def get_approve_txn(
         raise HTTPException(status_code=400, detail="Bounty has no work submitted to approve")
 
     if b.worker:
-        from ..screening import screen_and_enforce
+        from ..screening import resolve_worker_screening_target, screen_and_enforce
+        worker_addr = resolve_worker_screening_target(b.worker, db=db)
         screen_and_enforce(
-            b.worker,
+            worker_addr,
             action="bounty_approve_txn",
             db=db,
             bounty_id=bounty_id,
@@ -838,9 +839,10 @@ async def approve_work(
 
     worker_screening = None
     if b.worker:
-        from ..screening import screen_and_enforce
+        from ..screening import resolve_worker_screening_target, screen_and_enforce
+        worker_addr = resolve_worker_screening_target(b.worker, db=db)
         worker_screening = screen_and_enforce(
-            b.worker,
+            worker_addr,
             action="bounty_approve",
             db=db,
             bounty_id=bounty_id,
