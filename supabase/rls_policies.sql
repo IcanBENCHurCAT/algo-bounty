@@ -19,10 +19,37 @@
 -- ================================================================
 
 -- Enable RLS on every table
-ALTER TABLE agents          ENABLE ROW LEVEL SECURITY;
-ALTER TABLE bounties        ENABLE ROW LEVEL SECURITY;
-ALTER TABLE github_prs      ENABLE ROW LEVEL SECURITY;
-ALTER TABLE notifications   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agents                   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bounties                 ENABLE ROW LEVEL SECURITY;
+ALTER TABLE github_prs               ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notifications            ENABLE ROW LEVEL SECURITY;
+ALTER TABLE screening_audit_logs     ENABLE ROW LEVEL SECURITY;
+ALTER TABLE account_quarantines      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_blacklist           ENABLE ROW LEVEL SECURITY;
+ALTER TABLE evaluators               ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dispute_evaluators       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_records             ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webhook_delivery_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE collateral_deposits      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE vouches                  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_terms_acceptance    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE terms_history            ENABLE ROW LEVEL SECURITY;
+
+-- ================================================================
+-- Service Role Full Access (Backend Gateway / Worker)
+-- ================================================================
+
+CREATE POLICY "agents_service_role_all"
+    ON agents FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+CREATE POLICY "bounties_service_role_all"
+    ON bounties FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+CREATE POLICY "github_prs_service_role_all"
+    ON github_prs FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+CREATE POLICY "notifications_service_role_all"
+    ON notifications FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- ================================================================
 -- agents
@@ -133,3 +160,218 @@ CREATE POLICY "notifications_delete_own"
     ON notifications FOR DELETE
     TO authenticated
     USING (recipient = auth.uid()::text);
+
+
+-- ================================================================
+-- screening_audit_logs (Immutable compliance audit log)
+-- ================================================================
+
+CREATE POLICY "screening_audit_logs_service_role_all"
+    ON screening_audit_logs FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "screening_audit_logs_select_own"
+    ON screening_audit_logs FOR SELECT
+    TO authenticated
+    USING (address = auth.uid()::text);
+
+-- ================================================================
+-- account_quarantines (Gateway/admin managed)
+-- ================================================================
+
+CREATE POLICY "account_quarantines_service_role_all"
+    ON account_quarantines FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "account_quarantines_select_own"
+    ON account_quarantines FOR SELECT
+    TO authenticated
+    USING (address = auth.uid()::text);
+
+-- ================================================================
+-- user_blacklist (Admin-controlled)
+-- ================================================================
+
+CREATE POLICY "user_blacklist_service_role_all"
+    ON user_blacklist FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "user_blacklist_select_own"
+    ON user_blacklist FOR SELECT
+    TO authenticated
+    USING (address = auth.uid()::text);
+
+-- ================================================================
+-- evaluators
+-- ================================================================
+
+CREATE POLICY "evaluators_service_role_all"
+    ON evaluators FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "evaluators_select_all_authenticated"
+    ON evaluators FOR SELECT
+    TO authenticated
+    USING (true);
+
+CREATE POLICY "evaluators_insert_own"
+    ON evaluators FOR INSERT
+    TO authenticated
+    WITH CHECK (address = auth.uid()::text);
+
+CREATE POLICY "evaluators_update_own"
+    ON evaluators FOR UPDATE
+    TO authenticated
+    USING (address = auth.uid()::text)
+    WITH CHECK (address = auth.uid()::text);
+
+-- ================================================================
+-- dispute_evaluators
+-- ================================================================
+
+CREATE POLICY "dispute_evaluators_service_role_all"
+    ON dispute_evaluators FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "dispute_evaluators_select_scoped"
+    ON dispute_evaluators FOR SELECT
+    TO authenticated
+    USING (
+        evaluator_address = auth.uid()::text
+        OR EXISTS (
+            SELECT 1 FROM bounties b
+            WHERE b.bounty_id = dispute_evaluators.bounty_id
+              AND (b.creator = auth.uid()::text OR b.worker = auth.uid()::text)
+        )
+    );
+
+CREATE POLICY "dispute_evaluators_update_assigned"
+    ON dispute_evaluators FOR UPDATE
+    TO authenticated
+    USING (evaluator_address = auth.uid()::text)
+    WITH CHECK (evaluator_address = auth.uid()::text);
+
+-- ================================================================
+-- sync_records
+-- ================================================================
+
+CREATE POLICY "sync_records_service_role_all"
+    ON sync_records FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "sync_records_select_scoped"
+    ON sync_records FOR SELECT
+    TO authenticated
+    USING (
+        triggered_by = auth.uid()::text
+        OR EXISTS (
+            SELECT 1 FROM bounties b
+            WHERE b.bounty_id = sync_records.bounty_id
+              AND (b.creator = auth.uid()::text OR b.worker = auth.uid()::text)
+        )
+    );
+
+-- ================================================================
+-- webhook_delivery_records (Internal webhook idempotency only)
+-- ================================================================
+
+CREATE POLICY "webhook_delivery_records_service_role_all"
+    ON webhook_delivery_records FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "webhook_delivery_records_authenticated_none"
+    ON webhook_delivery_records FOR SELECT
+    TO authenticated
+    USING (false);
+
+-- ================================================================
+-- collateral_deposits
+-- ================================================================
+
+CREATE POLICY "collateral_deposits_service_role_all"
+    ON collateral_deposits FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "collateral_deposits_select_own"
+    ON collateral_deposits FOR SELECT
+    TO authenticated
+    USING (agent_address = auth.uid()::text);
+
+CREATE POLICY "collateral_deposits_insert_own"
+    ON collateral_deposits FOR INSERT
+    TO authenticated
+    WITH CHECK (agent_address = auth.uid()::text);
+
+-- ================================================================
+-- vouches
+-- ================================================================
+
+CREATE POLICY "vouches_service_role_all"
+    ON vouches FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "vouches_select_involved"
+    ON vouches FOR SELECT
+    TO authenticated
+    USING (
+        vouching_agent = auth.uid()::text
+        OR vouched_agent = auth.uid()::text
+    );
+
+CREATE POLICY "vouches_insert_voucher"
+    ON vouches FOR INSERT
+    TO authenticated
+    WITH CHECK (vouching_agent = auth.uid()::text);
+
+-- ================================================================
+-- user_terms_acceptance
+-- ================================================================
+
+CREATE POLICY "user_terms_acceptance_service_role_all"
+    ON user_terms_acceptance FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "user_terms_acceptance_select_own"
+    ON user_terms_acceptance FOR SELECT
+    TO authenticated
+    USING (address = auth.uid()::text);
+
+CREATE POLICY "user_terms_acceptance_insert_own"
+    ON user_terms_acceptance FOR INSERT
+    TO authenticated
+    WITH CHECK (address = auth.uid()::text);
+
+-- ================================================================
+-- terms_history
+-- ================================================================
+
+CREATE POLICY "terms_history_service_role_all"
+    ON terms_history FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "terms_history_select_all_authenticated"
+    ON terms_history FOR SELECT
+    TO authenticated
+    USING (true);
