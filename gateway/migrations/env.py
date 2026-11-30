@@ -45,15 +45,22 @@ if Base is not None:
     target_metadata = Base.metadata
 
 
+def _resolve_database_url() -> str:
+    url = settings.DATABASE_URL if settings else os.getenv("DATABASE_URL")
+    if not url:
+        return "postgresql://algobounty:password@localhost/algobounty"
+    if url.startswith("postgres://") and not url.startswith("postgresql://"):
+        return "postgresql" + url[len("postgres"):]
+    return url
+
+
 def run_migrations_offline():
     """Run migrations in 'offline' mode.
 
     Generates SQL statements from the models, to be applied via the
     database driver.  The DATABASE_URL is read from settings.
     """
-    url = settings.DATABASE_URL if settings else os.getenv("DATABASE_URL")
-    if not url:
-        url = "postgresql://algobounty:password@localhost/algobounty"
+    url = _resolve_database_url()
 
     context.configure(
         url=url,
@@ -75,9 +82,7 @@ def run_migrations_online():
     """
     from sqlalchemy import create_engine
 
-    url = settings.DATABASE_URL if settings else os.getenv("DATABASE_URL")
-    if not url:
-        url = "postgresql://algobounty:password@localhost/algobounty"
+    url = _resolve_database_url()
 
     connectable = create_engine(
         url,
