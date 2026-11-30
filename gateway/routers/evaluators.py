@@ -1,12 +1,13 @@
-from ..schemas import EvaluatorRegistrationResponse, EvaluatorVoteResponse, EvaluatorResponse, EvaluatorListResponse, EvaluatorMeResponse
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+import os
 from datetime import datetime, timezone
 from typing import Optional
-from pydantic import BaseModel
 
 from algosdk.abi import Method
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
+from ..schemas import EvaluatorRegistrationResponse, EvaluatorVoteResponse, EvaluatorResponse, EvaluatorListResponse, EvaluatorMeResponse
 from ..database import Agent, Evaluator, DisputeEvaluator, Bounty
 from ..dependencies import get_db
 from ..auth import get_current_user
@@ -15,6 +16,15 @@ from ..config import settings
 from ..broker import broker
 
 router = APIRouter(prefix="/api/v1/evaluators", tags=["evaluators"])
+
+_PHASE1_DISABLED_DETAIL = (
+    "Community evaluators are disabled in Phase 1; disputes route exclusively to /admin."
+)
+
+
+def _community_evaluators_enabled() -> bool:
+    """Return True when Phase 2 community evaluators are explicitly enabled."""
+    return os.environ.get("ENABLE_COMMUNITY_EVALUATORS", "false").strip().lower() in ("true", "1", "yes")
 
 _VOTE_DISPUTE_SELECTOR = Method.from_signature("vote_dispute(uint64)void").get_selector()
 # Matches EscrowContract.vote_dispute(vote_option: UInt64) in escrow.py:
@@ -53,11 +63,13 @@ def get_my_evaluator_status(db: Session = Depends(get_db), current_user: str = D
         "address": current_user,
         "status": status,
         "karma": karma,
-        "can_register": karma >= 50
+        "can_register": _community_evaluators_enabled() and karma >= 50
     }
 
 @router.post("/register", response_model=EvaluatorResponse, summary="Register as evaluator", description="Register the authenticated high-karma agent as an evaluator candidate.")
 def register_evaluator(db: Session = Depends(get_db), current_user: str = Depends(get_current_user)):
+    if not _community_evaluators_enabled():
+        raise HTTPException(status_code=403, detail=_PHASE1_DISABLED_DETAIL)
     agent = db.query(Agent).filter(Agent.address == current_user).first()
     if not agent:
         raise HTTPException(status_code=404, detail="Agent profile not found")
@@ -85,6 +97,8 @@ def register_evaluator(db: Session = Depends(get_db), current_user: str = Depend
 
 @router.post("/deregister", response_model=EvaluatorResponse, summary="Deregister as evaluator", description="Deregister the authenticated agent from the evaluator candidate pool.")
 def deregister_evaluator(db: Session = Depends(get_db), current_user: str = Depends(get_current_user)):
+    if not _community_evaluators_enabled():
+        raise HTTPException(status_code=403, detail=_PHASE1_DISABLED_DETAIL)
     evaluator = db.query(Evaluator).filter(Evaluator.address == current_user).first()
     if not evaluator or evaluator.status == "inactive":
         raise HTTPException(status_code=400, detail="Not registered as an active evaluator")
@@ -103,6 +117,8 @@ def vote_dispute(
     db: Session = Depends(get_db),
     current_user: str = Depends(get_current_user)
 ):
+    if not _community_evaluators_enabled():
+        raise HTTPException(status_code=403, detail=_PHASE1_DISABLED_DETAIL)
     bounty = db.query(Bounty).filter(Bounty.bounty_id == bounty_id).first()
     if not bounty:
         raise HTTPException(status_code=404, detail="Bounty not found")

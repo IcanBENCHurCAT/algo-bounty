@@ -51,7 +51,35 @@ def setup_db():
     app.dependency_overrides[get_db] = default_override_get_db
     app.dependency_overrides.pop(get_current_user, None)
 
-def test_register_evaluator_success():
+def test_phase1_community_evaluators_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("ENABLE_COMMUNITY_EVALUATORS", raising=False)
+    app.dependency_overrides[get_current_user] = override_get_current_user_good
+
+    me_res = client.get("/api/v1/evaluators/me")
+    assert me_res.status_code == 200
+    assert me_res.json()["can_register"] is False
+
+    reg_res = client.post("/api/v1/evaluators/register")
+    assert reg_res.status_code == 403
+    assert "Phase 1" in reg_res.json()["detail"]
+    assert "/admin" in reg_res.json()["detail"]
+
+    dereg_res = client.post("/api/v1/evaluators/deregister")
+    assert dereg_res.status_code == 403
+    assert "Phase 1" in dereg_res.json()["detail"]
+    assert "/admin" in dereg_res.json()["detail"]
+
+    vote_res = client.post(
+        "/api/v1/evaluators/bounties/ANY-BOUNTY/vote",
+        json={"vote": "worker"},
+    )
+    assert vote_res.status_code == 403
+    assert "Phase 1" in vote_res.json()["detail"]
+    assert "/admin" in vote_res.json()["detail"]
+
+
+def test_register_evaluator_success(monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     app.dependency_overrides[get_current_user] = override_get_current_user_good
     response = client.post("/api/v1/evaluators/register")
     assert response.status_code == 200
@@ -59,13 +87,15 @@ def test_register_evaluator_success():
     assert response.json()["address"] == "GOOD_ADDRESS"
     assert response.json()["karma"] == 100
 
-def test_register_evaluator_low_karma():
+def test_register_evaluator_low_karma(monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     app.dependency_overrides[get_current_user] = override_get_current_user_bad
     response = client.post("/api/v1/evaluators/register")
     assert response.status_code == 403
     assert "Insufficient karma" in response.json()["detail"]
 
-def test_deregister_evaluator():
+def test_deregister_evaluator(monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     app.dependency_overrides[get_current_user] = override_get_current_user_good
     client.post("/api/v1/evaluators/register")
     
@@ -74,7 +104,8 @@ def test_deregister_evaluator():
     assert response.json()["status"] == "inactive"
     assert response.json()["address"] == "GOOD_ADDRESS"
 
-def test_list_evaluators():
+def test_list_evaluators(monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     app.dependency_overrides[get_current_user] = override_get_current_user_good
     client.post("/api/v1/evaluators/register")
     
@@ -84,7 +115,8 @@ def test_list_evaluators():
     assert response.json()["evaluators"][0]["address"] == "GOOD_ADDRESS"
     assert response.json()["evaluators"][0]["karma"] == 100
 
-def test_get_my_status():
+def test_get_my_status(monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     app.dependency_overrides[get_current_user] = override_get_current_user_good
     response = client.get("/api/v1/evaluators/me")
     assert response.status_code == 200

@@ -3,7 +3,8 @@ from unittest.mock import patch
 from gateway.database import Agent, Arbitrator, Bounty, DisputeArbitrator
 from tests.conftest import get_auth_token
 
-def test_arbitrator_registration_insufficient_karma(client, db_session):
+def test_arbitrator_registration_insufficient_karma(client, db_session, monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     # Create agent with low karma
     agent = Agent(address="LOW_KARMA_ARB", karma=10)
     db_session.add(agent)
@@ -17,7 +18,8 @@ def test_arbitrator_registration_insufficient_karma(client, db_session):
     assert res.status_code == 403
     assert "Insufficient karma" in res.json()["detail"]
 
-def test_arbitrator_registration_success(client, db_session):
+def test_arbitrator_registration_success(client, db_session, monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     # Create agent with high karma
     agent = Agent(address="HIGH_KARMA_ARB", karma=60)
     db_session.add(agent)
@@ -48,7 +50,8 @@ def test_arbitrator_registration_success(client, db_session):
     db_session.refresh(arb)
     assert arb.status == "inactive"
 
-def test_arbitrator_voting_restrictions(client, db_session):
+def test_arbitrator_voting_restrictions(client, db_session, monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     # Seed agents and a disputed bounty
     creator = Agent(address="CREATOR_ADDR", karma=50)
     worker = Agent(address="WORKER_ADDR", karma=50)
@@ -93,7 +96,8 @@ def test_arbitrator_voting_restrictions(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_worker_dispute_submitted_and_voted(db_session, seeded_agents):
+async def test_worker_dispute_submitted_and_voted(db_session, seeded_agents, monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     import base64
     from unittest.mock import patch, MagicMock
     from algosdk import account

@@ -584,7 +584,8 @@ def _seed_dispute_vote(db_session, app_id=555):
     return ev_sk, ev_addr
 
 
-def test_vote_dispute_non_sandbox_rejects_missing_app_id(client, db_session):
+def test_vote_dispute_non_sandbox_rejects_missing_app_id(client, db_session, monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     ev_sk, ev_addr = _seed_dispute_vote(db_session, app_id=None)
     token = get_auth_token(client, ev_addr)
     signed_b64 = _make_signed_app_call(ev_sk, ev_addr, 555, VOTE_DISPUTE_SELECTOR)
@@ -608,7 +609,8 @@ def test_vote_dispute_non_sandbox_rejects_missing_app_id(client, db_session):
 
 
 @pytest.mark.parametrize("bad_case", ["zero_pay", "wrong_app_id", "wrong_sender", "rekey_to", "wrong_selector"])
-def test_vote_dispute_non_sandbox_rejects_invalid_txn(client, db_session, bad_case):
+def test_vote_dispute_non_sandbox_rejects_invalid_txn(client, db_session, bad_case, monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     ev_sk, ev_addr = _seed_dispute_vote(db_session, app_id=555)
     token = get_auth_token(client, ev_addr)
     other_sk, other_addr = account.generate_account()
@@ -652,7 +654,8 @@ def test_vote_dispute_non_sandbox_rejects_invalid_txn(client, db_session, bad_ca
     ],
     ids=["payer_code_2", "split_code_3", "missing_arg", "invalid_code_99"],
 )
-def test_vote_dispute_non_sandbox_rejects_mismatched_vote_arg(client, db_session, bad_extra_args):
+def test_vote_dispute_non_sandbox_rejects_mismatched_vote_arg(client, db_session, bad_extra_args, monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     ev_sk, ev_addr = _seed_dispute_vote(db_session, app_id=555)
     token = get_auth_token(client, ev_addr)
     signed_b64 = _make_signed_app_call(
@@ -681,7 +684,8 @@ def test_vote_dispute_non_sandbox_rejects_mismatched_vote_arg(client, db_session
     "vote_str,code",
     [("worker", 1), ("payer", 2), ("split", 3)],
 )
-def test_vote_dispute_non_sandbox_accepts_valid_app_call_txn(client, db_session, vote_str, code):
+def test_vote_dispute_non_sandbox_accepts_valid_app_call_txn(client, db_session, vote_str, code, monkeypatch):
+    monkeypatch.setenv("ENABLE_COMMUNITY_EVALUATORS", "true")
     ev_sk, ev_addr = _seed_dispute_vote(db_session, app_id=555)
     token = get_auth_token(client, ev_addr)
     signed_b64 = _make_signed_app_call(
