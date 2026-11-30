@@ -224,45 +224,54 @@ async def indexer_worker():
 
                                 # Handle Dispute Submitted and Evaluator Selection
                                 elif log_bytes in (b"dispute_submitted", b"dispute_escalated"):
-                                    from algosdk.encoding import encode_address
-                                    logs_in_tx = log_entry["logs"]
-                                    idx_in_tx = log_entry["logs"].index(log_b64)
-                                    if idx_in_tx + 3 < len(logs_in_tx):
-                                        arb1_bytes = base64.b64decode(logs_in_tx[idx_in_tx + 1])
-                                        arb2_bytes = base64.b64decode(logs_in_tx[idx_in_tx + 2])
-                                        arb3_bytes = base64.b64decode(logs_in_tx[idx_in_tx + 3])
-                                        
-                                        arb1_addr = encode_address(arb1_bytes)
-                                        arb2_addr = encode_address(arb2_bytes)
-                                        arb3_addr = encode_address(arb3_bytes)
-                                        
-                                        evaluators_list = [arb1_addr, arb2_addr, arb3_addr]
-                                        bounty.status = "disputed"
-                                        
-                                        # Ensure evaluators exist in DB and update assignments in batch to avoid N+1 queries
-                                        existing_evals = db.query(Evaluator).filter(
-                                            Evaluator.address.in_(evaluators_list)
-                                        ).all()
-                                        existing_eval_addrs = {e.address for e in existing_evals}
+                                    from gateway.routers.evaluators import _community_evaluators_enabled
 
-                                        for addr in evaluators_list:
-                                            if addr not in existing_eval_addrs:
-                                                db.add(Evaluator(address=addr, status="active"))
-                                                existing_eval_addrs.add(addr)
+                                    bounty.status = "disputed"
+                                    changes_made = True
 
-                                        existing_assigns = db.query(DisputeEvaluator).filter(
-                                            DisputeEvaluator.bounty_id == bounty.bounty_id,
-                                            DisputeEvaluator.evaluator_address.in_(evaluators_list)
-                                        ).all()
-                                        existing_assign_addrs = {a.evaluator_address for a in existing_assigns}
+                                    if not _community_evaluators_enabled():
+                                        print(
+                                            f"[WORKER] Bounty {bounty.bounty_id} disputed/escalated. "
+                                            "Community evaluators disabled in Phase 1; routing to /admin."
+                                        )
+                                    else:
+                                        from algosdk.encoding import encode_address
+                                        logs_in_tx = log_entry["logs"]
+                                        idx_in_tx = log_entry["logs"].index(log_b64)
+                                        if idx_in_tx + 3 < len(logs_in_tx):
+                                            arb1_bytes = base64.b64decode(logs_in_tx[idx_in_tx + 1])
+                                            arb2_bytes = base64.b64decode(logs_in_tx[idx_in_tx + 2])
+                                            arb3_bytes = base64.b64decode(logs_in_tx[idx_in_tx + 3])
 
-                                        for addr in evaluators_list:
-                                            if addr not in existing_assign_addrs:
-                                                db.add(DisputeEvaluator(bounty_id=bounty.bounty_id, evaluator_address=addr))
-                                                existing_assign_addrs.add(addr)
-                                        
-                                        changes_made = True
-                                        print(f"[WORKER] Bounty {bounty.bounty_id} disputed/escalated. Assigned evaluators: {arb1_addr}, {arb2_addr}, {arb3_addr}")
+                                            arb1_addr = encode_address(arb1_bytes)
+                                            arb2_addr = encode_address(arb2_bytes)
+                                            arb3_addr = encode_address(arb3_bytes)
+
+                                            evaluators_list = [arb1_addr, arb2_addr, arb3_addr]
+
+                                            # Ensure evaluators exist in DB and update assignments in batch to avoid N+1 queries
+                                            existing_evals = db.query(Evaluator).filter(
+                                                Evaluator.address.in_(evaluators_list)
+                                            ).all()
+                                            existing_eval_addrs = {e.address for e in existing_evals}
+
+                                            for addr in evaluators_list:
+                                                if addr not in existing_eval_addrs:
+                                                    db.add(Evaluator(address=addr, status="active"))
+                                                    existing_eval_addrs.add(addr)
+
+                                            existing_assigns = db.query(DisputeEvaluator).filter(
+                                                DisputeEvaluator.bounty_id == bounty.bounty_id,
+                                                DisputeEvaluator.evaluator_address.in_(evaluators_list)
+                                            ).all()
+                                            existing_assign_addrs = {a.evaluator_address for a in existing_assigns}
+
+                                            for addr in evaluators_list:
+                                                if addr not in existing_assign_addrs:
+                                                    db.add(DisputeEvaluator(bounty_id=bounty.bounty_id, evaluator_address=addr))
+                                                    existing_assign_addrs.add(addr)
+
+                                            print(f"[WORKER] Bounty {bounty.bounty_id} disputed/escalated. Assigned evaluators: {arb1_addr}, {arb2_addr}, {arb3_addr}")
 
                                 # Handle Evaluator Voted
                                 elif log_bytes in (b"evaluator_voted", b"arbitrator_voted"):
