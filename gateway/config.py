@@ -123,8 +123,10 @@ class Config:
     def REQUIRE_SCREENING(self) -> bool:
         if self._require_screening is not None:
             return self._require_screening
-        val = self.get_secret("REQUIRE_SCREENING", "false")
-        return str(val).strip().lower() in ("true", "1", "yes")
+        raw = os.environ.get("REQUIRE_SCREENING")
+        if raw is None:
+            return self.ALGORAND_NETWORK == "mainnet"
+        return raw.strip().lower() in ("true", "1", "yes")
 
     @REQUIRE_SCREENING.setter
     def REQUIRE_SCREENING(self, val: bool):
