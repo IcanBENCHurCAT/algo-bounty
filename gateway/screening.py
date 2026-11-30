@@ -199,6 +199,197 @@ def evaluate_locally(address: str, db: Optional[Session] = None) -> ScreeningRes
     )
 
 
+_KYA_SERVICE_STATUS_MAP = {
+    "NO_MATCH_FOUND": SCREENING_STATUS_PASSED,
+    "MATCH_REQUIRES_REVIEW": SCREENING_STATUS_FLAGGED,
+    "POTENTIAL_MATCH": SCREENING_STATUS_BLOCKED,
+}
+
+
+def _should_fail_closed() -> bool:
+    """Return True when KYA service failures must fail closed (HTTP 503) instead of local fallback."""
+    return bool(settings.REQUIRE_SCREENING and settings.ALGORAND_NETWORK in ("testnet", "mainnet"))
+
+
+def _parse_screened_at(value: Any) -> datetime:
+    """Parse an ISO-8601 string or epoch timestamp into a UTC-aware datetime."""
+    now = datetime.now(timezone.utc)
+    if value is None:
+        return now
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except Exception:
+            return now
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+        except Exception:
+            return now
+    return now
+
+
+def _extract_kya_reason(screening_obj: dict[str, Any], result_obj: dict[str, Any]) -> Optional[str]:
+    """Extract a human-readable reason from nested kya-service response fields."""
+    reason = screening_obj.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        return reason.strip()
+    details = result_obj.get("details")
+    if isinstance(details, str) and details.strip():
+        return details.strip()
+    if isinstance(details, dict):
+        nested_reason = details.get("reason")
+        if isinstance(nested_reason, str) and nested_reason.strip():
+            return nested_reason.strip()
+        if details:
+            return str(details)
+    recommendation = screening_obj.get("recommendation")
+    if isinstance(recommendation, str) and recommendation.strip():
+        return recommendation.strip()
+    return None
+
+
+def _parse_kya_response(data: dict, status_code: int, norm_address: str) -> ScreeningResult:
+    """Parse nested kya-service or legacy flat screening JSON into a ScreeningResult."""
+    if not isinstance(data, dict):
+        raise ValueError("KYA response JSON must be an object")
+
+    has_nested_result = "result" in data or "screeningResult" in data
+    if has_nested_result:
+        raw_result = data.get("result")
+        raw_screening = data.get("screeningResult")
+        if raw_result is not None and not isinstance(raw_result, dict):
+            raise ValueError("KYA response 'result' must be an object")
+        if raw_screening is not None and not isinstance(raw_screening, dict):
+            raise ValueError("KYA response 'screeningResult' must be an object")
+
+        result_obj: dict[str, Any] = raw_result or {}
+        screening_obj: dict[str, Any] = raw_screening or {}
+        raw_kya_status = result_obj.get("status") or screening_obj.get("status")
+        if not isinstance(raw_kya_status, str) or raw_kya_status.strip().upper() not in _KYA_SERVICE_STATUS_MAP:
+            raise ValueError(f"Unrecognized kya-service status: {raw_kya_status!r}")
+
+        status = _KYA_SERVICE_STATUS_MAP[raw_kya_status.strip().upper()]
+        sanctions_match = status == SCREENING_STATUS_BLOCKED
+        pep_match = status == SCREENING_STATUS_FLAGGED
+        confidence = result_obj.get("confidence")
+        if confidence is not None:
+            try:
+                risk_score = float(confidence)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid kya-service confidence value: {confidence!r}") from exc
+        else:
+            risk_score = 1.0 if sanctions_match else (0.75 if pep_match else 0.0)
+
+        screened_at = _parse_screened_at(result_obj.get("timestamp") or data.get("screened_at"))
+        screening_hash = (
+            data.get("screening_hash")
+            or result_obj.get("screening_hash")
+            or compute_screening_hash(norm_address, status, screened_at)
+        )
+        return ScreeningResult(
+            status=status,
+            address=norm_address,
+            screened_at=screened_at,
+            screening_hash=screening_hash,
+            sanctions_match=sanctions_match,
+            pep_match=pep_match,
+            risk_score=risk_score,
+            reason=_extract_kya_reason(screening_obj, result_obj),
+            details=data,
+        )
+
+    # Flat schema backward compatibility
+    raw_status_val = data.get("status")
+    raw_status = raw_status_val.strip().lower() if isinstance(raw_status_val, str) else ""
+    if raw_status:
+        if raw_status in VALID_SCREENING_STATUSES:
+            status = raw_status
+        elif raw_status.upper() in _KYA_SERVICE_STATUS_MAP:
+            status = _KYA_SERVICE_STATUS_MAP[raw_status.upper()]
+        else:
+            raise ValueError(f"Unrecognized screening status: {raw_status_val!r}")
+    elif data.get("sanctions_match") or data.get("blocked"):
+        status = SCREENING_STATUS_BLOCKED
+    elif data.get("pep_match") or data.get("flagged") or (
+        isinstance(data.get("risk_score"), (int, float)) and data.get("risk_score", 0) >= 0.7
+    ):
+        status = SCREENING_STATUS_FLAGGED
+    elif status_code == 403:
+        status = SCREENING_STATUS_BLOCKED
+    elif any(k in data for k in ("sanctions_match", "blocked", "pep_match", "flagged", "risk_score")):
+        status = SCREENING_STATUS_PASSED
+    else:
+        raise ValueError("Unrecognized KYA screening response schema")
+
+    screened_at = _parse_screened_at(data.get("screened_at"))
+    screening_hash = data.get("screening_hash") or compute_screening_hash(norm_address, status, screened_at)
+
+    return ScreeningResult(
+        status=status,
+        address=norm_address,
+        screened_at=screened_at,
+        screening_hash=screening_hash,
+        sanctions_match=bool(data.get("sanctions_match", status == SCREENING_STATUS_BLOCKED)),
+        pep_match=bool(data.get("pep_match", status == SCREENING_STATUS_FLAGGED)),
+        risk_score=float(
+            data.get(
+                "risk_score",
+                1.0 if status == SCREENING_STATUS_BLOCKED else (0.75 if status == SCREENING_STATUS_FLAGGED else 0.0),
+            )
+        ),
+        reason=data.get("reason"),
+        details=data.get("details", data),
+    )
+
+
+def _handle_kya_failure(message: str, norm_address: str, db: Optional[Session]) -> ScreeningResult:
+    """Fail closed with HTTP 503 when required, otherwise fall back to local evaluator."""
+    if _should_fail_closed():
+        logger.error(f"{message}; failing closed (network={settings.ALGORAND_NETWORK})")
+        raise HTTPException(status_code=503, detail="Sanctions screening service unavailable")
+    logger.warning(f"{message}; falling back to local evaluator")
+    return evaluate_locally(norm_address, db=db)
+
+
+def _handle_kya_http_response(
+    resp: httpx.Response, norm_address: str, db: Optional[Session]
+) -> ScreeningResult:
+    """Validate HTTP status and JSON body from KYA service and parse or fail closed."""
+    if resp.status_code not in (200, 403):
+        return _handle_kya_failure(
+            f"KYA screening endpoint returned HTTP {resp.status_code}",
+            norm_address,
+            db,
+        )
+    try:
+        data = resp.json()
+    except Exception as exc:
+        return _handle_kya_failure(
+            f"KYA screening endpoint returned invalid JSON ({type(exc).__name__}: {exc})",
+            norm_address,
+            db,
+        )
+    try:
+        return _parse_kya_response(data, resp.status_code, norm_address)
+    except ValueError as exc:
+        return _handle_kya_failure(
+            f"KYA screening endpoint returned unrecognized payload ({exc})",
+            norm_address,
+            db,
+        )
+
+
+def _build_kya_request_params(norm_address: str) -> tuple[str, dict[str, str], dict[str, str]]:
+    kya_url = f"{settings.KYA_SERVICE_URL.rstrip('/')}/api/v1/screen"
+    payload = {"address": norm_address, "chain": "algorand"}
+    headers = {"Content-Type": "application/json"}
+    if settings.KYA_API_KEY:
+        headers["Authorization"] = f"Bearer {settings.KYA_API_KEY}"
+    return kya_url, payload, headers
+
+
 def screen_address(
     address: str,
     db: Optional[Session] = None,
@@ -209,18 +400,15 @@ def screen_address(
     """
     Screen an Algorand wallet address against sanctions / PEP lists.
 
-    Calls KYA POST /api/v1/screen. If the external call fails or is not configured,
-    falls back cleanly to the local evaluator.
+    Calls KYA POST /api/v1/screen. Fails closed with HTTP 503 when
+    REQUIRE_SCREENING=True on testnet/mainnet; otherwise falls back to
+    the local evaluator.
     """
     norm_address = address.strip()
     if use_local_evaluator:
         return evaluate_locally(norm_address, db=db)
 
-    kya_url = f"{settings.KYA_SERVICE_URL.rstrip('/')}/api/v1/screen"
-    payload = {"address": norm_address, "chain": "algorand"}
-    headers = {"Content-Type": "application/json"}
-    if settings.KYA_API_KEY:
-        headers["Authorization"] = f"Bearer {settings.KYA_API_KEY}"
+    kya_url, payload, headers = _build_kya_request_params(norm_address)
 
     try:
         if client is not None:
@@ -228,61 +416,14 @@ def screen_address(
         else:
             with httpx.Client(timeout=timeout) as http_client:
                 resp = http_client.post(kya_url, json=payload, headers=headers)
-
-        if resp.status_code in (200, 403):
-            try:
-                data = resp.json()
-            except Exception:
-                data = {}
-
-            # Determine status
-            raw_status = data.get("status", "").lower()
-            if raw_status in VALID_SCREENING_STATUSES:
-                status = raw_status
-            elif data.get("sanctions_match") or data.get("blocked"):
-                status = SCREENING_STATUS_BLOCKED
-            elif data.get("pep_match") or data.get("flagged") or data.get("risk_score", 0) >= 0.7:
-                status = SCREENING_STATUS_FLAGGED
-            elif resp.status_code == 403:
-                status = SCREENING_STATUS_BLOCKED
-            else:
-                status = SCREENING_STATUS_PASSED
-
-            # Parse or generate timestamp
-            now = datetime.now(timezone.utc)
-            if "screened_at" in data:
-                try:
-                    screened_at = datetime.fromisoformat(str(data["screened_at"]).replace("Z", "+00:00"))
-                except Exception:
-                    screened_at = now
-            else:
-                screened_at = now
-
-            # Audit hash
-            screening_hash = data.get("screening_hash") or compute_screening_hash(norm_address, status, screened_at)
-
-            return ScreeningResult(
-                status=status,
-                address=norm_address,
-                screened_at=screened_at,
-                screening_hash=screening_hash,
-                sanctions_match=bool(data.get("sanctions_match", status == SCREENING_STATUS_BLOCKED)),
-                pep_match=bool(data.get("pep_match", status == SCREENING_STATUS_FLAGGED)),
-                risk_score=float(data.get("risk_score", 1.0 if status == SCREENING_STATUS_BLOCKED else (0.75 if status == SCREENING_STATUS_FLAGGED else 0.0))),
-                reason=data.get("reason"),
-                details=data.get("details", data),
-            )
-        else:
-            logger.warning(
-                f"KYA screening endpoint returned HTTP {resp.status_code}; falling back to local evaluator"
-            )
-            return evaluate_locally(norm_address, db=db)
-
     except Exception as exc:
-        logger.warning(
-            f"KYA screening request failed ({type(exc).__name__}: {exc}); falling back to local evaluator"
+        return _handle_kya_failure(
+            f"KYA screening request failed ({type(exc).__name__}: {exc})",
+            norm_address,
+            db,
         )
-        return evaluate_locally(norm_address, db=db)
+
+    return _handle_kya_http_response(resp, norm_address, db)
 
 
 async def screen_address_async(
@@ -297,11 +438,7 @@ async def screen_address_async(
     if use_local_evaluator:
         return evaluate_locally(norm_address, db=db)
 
-    kya_url = f"{settings.KYA_SERVICE_URL.rstrip('/')}/api/v1/screen"
-    payload = {"address": norm_address, "chain": "algorand"}
-    headers = {"Content-Type": "application/json"}
-    if settings.KYA_API_KEY:
-        headers["Authorization"] = f"Bearer {settings.KYA_API_KEY}"
+    kya_url, payload, headers = _build_kya_request_params(norm_address)
 
     try:
         if client is not None:
@@ -309,55 +446,14 @@ async def screen_address_async(
         else:
             async with httpx.AsyncClient(timeout=timeout) as http_client:
                 resp = await http_client.post(kya_url, json=payload, headers=headers)
-
-        if resp.status_code in (200, 403):
-            try:
-                data = resp.json()
-            except Exception:
-                data = {}
-
-            raw_status = data.get("status", "").lower()
-            if raw_status in VALID_SCREENING_STATUSES:
-                status = raw_status
-            elif data.get("sanctions_match") or data.get("blocked"):
-                status = SCREENING_STATUS_BLOCKED
-            elif data.get("pep_match") or data.get("flagged") or data.get("risk_score", 0) >= 0.7:
-                status = SCREENING_STATUS_FLAGGED
-            elif resp.status_code == 403:
-                status = SCREENING_STATUS_BLOCKED
-            else:
-                status = SCREENING_STATUS_PASSED
-
-            now = datetime.now(timezone.utc)
-            if "screened_at" in data:
-                try:
-                    screened_at = datetime.fromisoformat(str(data["screened_at"]).replace("Z", "+00:00"))
-                except Exception:
-                    screened_at = now
-            else:
-                screened_at = now
-
-            screening_hash = data.get("screening_hash") or compute_screening_hash(norm_address, status, screened_at)
-
-            return ScreeningResult(
-                status=status,
-                address=norm_address,
-                screened_at=screened_at,
-                screening_hash=screening_hash,
-                sanctions_match=bool(data.get("sanctions_match", status == SCREENING_STATUS_BLOCKED)),
-                pep_match=bool(data.get("pep_match", status == SCREENING_STATUS_FLAGGED)),
-                risk_score=float(data.get("risk_score", 1.0 if status == SCREENING_STATUS_BLOCKED else (0.75 if status == SCREENING_STATUS_FLAGGED else 0.0))),
-                reason=data.get("reason"),
-                details=data.get("details", data),
-            )
-        else:
-            return evaluate_locally(norm_address, db=db)
-
     except Exception as exc:
-        logger.warning(
-            f"KYA screening async request failed ({type(exc).__name__}: {exc}); falling back to local evaluator"
+        return _handle_kya_failure(
+            f"KYA screening async request failed ({type(exc).__name__}: {exc})",
+            norm_address,
+            db,
         )
-        return evaluate_locally(norm_address, db=db)
+
+    return _handle_kya_http_response(resp, norm_address, db)
 
 
 # ─── Immutable Audit Logging & Policy Enforcement (Legal #172) ──────────
