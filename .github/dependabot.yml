@@ -11,6 +11,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      txnlab-use-wallet:
+        patterns:
+          - "@txnlab/use-wallet*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
