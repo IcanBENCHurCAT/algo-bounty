@@ -23,7 +23,7 @@
 - **#216**: `auto_resolve_creator_win` now pays the fee-split remainder returned by `_send_fee_split` instead of the full `escrow_amount` on top of the fees.
 - Artifacts regenerated with puyapy 5.10.1 (AVM 12) using the same invocations that reproduce the previous artifacts byte-for-byte on the old source: TEAL with PLATFORM_FEE=200, arc56 without it, per-network timeout template vars.
 - Still to do at deploy time (in addition to the checklist above):
-  - [ ] Regenerate typed clients from the new arc56 (`gateway/EscrowContractClient.py`, `dashboard/src/lib/EscrowContractClient.ts`).
-  - [ ] Regenerate or retire `artifacts/EscrowContract.arc32.json` (legacy format).
-  - [ ] Root-level `EscrowContract.arc56.json` / `*.puya.map` were already stale relative to source before this change; regenerate or remove.
-  - [ ] Gateway box references for `github_verify`/`set_github_status` calls must include the new `github_pr_url` / `github_test_hash` boxes.
+  - [x] Regenerate typed clients from the new arc56 (`gateway/EscrowContractClient.py`, `dashboard/src/lib/EscrowContractClient.ts`).
+  - [x] Retire `artifacts/EscrowContract.arc32.json` (legacy format removed).
+  - [x] Remove stale root-level `EscrowContract.arc56.json` / `*.puya.map`.
+  - [x] Wire gateway box references for `github_verify`/`set_github_status` calls (`build_github_verify_txn`, `build_set_github_status_txn`) including the new `github_pr_url` / `github_test_hash` boxes.

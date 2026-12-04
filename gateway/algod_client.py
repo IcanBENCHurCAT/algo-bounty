@@ -674,19 +674,168 @@ def verify_and_send_bounty_creation_txns(
     return tx_id
 
 
-def release_trustless(app_id: int, worker_address: str) -> dict:
-    """Dispatch the trustless payout for a bounty escrow (FR-003 / US3/AC1).
+APPROVE_WORK_PRIMARY_BOXES: tuple[bytes, ...] = (
+    b"state",
+    b"agent_address",
+    b"creator_address",
+    b"gateway_address",
+    b"is_hitm",
+    b"escrow_amount",
+    b"asset_id",
+    b"payout_type",
+)
+APPROVE_WORK_OVERFLOW_BOXES: tuple[bytes, ...] = (
+    b"treasury_address",
+    b"mediator_data",
+    b"platform_fee",
+)
+# Cover 1 outer app call + up to 5 inner transfers in _send_fee_split() + _send_payout()
+APPROVE_WORK_FEE_MICROALGO: int = 6000
+# Compiled AVM 12 minimal program: `#pragma version 12; int 1; return`
+EPHEMERAL_RESOURCE_PAD_TEAL_AVM12: bytes = b"\x0c\x81\x01\x43"
 
-    Calls the escrow contract's ``approve_work()`` ABI method, signed by the
-    platform account, which distributes 98% to *worker_address* and 2% to the
-    treasury account stored in the contract at creation time.
+GITHUB_VERIFY_BOXES: tuple[bytes, ...] = (
+    b"state",
+    b"gateway_address",
+    b"bounty_id",
+    b"github_pr_url",
+    b"github_status",
+    b"github_test_hash",
+    b"oidc_token",
+)
+SET_GITHUB_STATUS_BOXES: tuple[bytes, ...] = (
+    b"state",
+    b"gateway_address",
+    b"github_status",
+)
+
+
+def _read_escrow_box_bytes(client, app_id: int, box_name: bytes) -> bytes | None:
+    """Best-effort read and base64 decode of an escrow contract box value."""
+    import base64
+
+    try:
+        resp = client.application_box_by_name(app_id, box_name)
+    except Exception:
+        return None
+    if not isinstance(resp, dict):
+        return None
+    raw_b64 = resp.get("value")
+    if not isinstance(raw_b64, str) or not raw_b64:
+        return None
+    try:
+        return base64.b64decode(raw_b64)
+    except Exception:
+        return None
+
+
+def _create_escrow_client(app_id: int, sender: str, params=None, client=None):
+    """Instantiate an ``EscrowContractClient`` with flat-fee suggested params."""
+    from .EscrowContractClient import EscrowContractClient
+    from algokit_utils import AlgorandClient
+
+    algod_client_inst = client or get_algod_client()
+    sp = params or algod_client_inst.suggested_params()
+    sp.flat_fee = True
+    if not getattr(sp, "fee", None):
+        sp.fee = 1000
+
+    algorand = AlgorandClient.from_clients(algod=algod_client_inst)
+    algorand.set_suggested_params_cache(sp)
+    escrow_client = EscrowContractClient(
+        algorand=algorand,
+        app_id=app_id,
+        default_sender=sender,
+    )
+    return algod_client_inst, sp, escrow_client
+
+
+def _apply_suggested_params(txn, sp, fee: int):
+    """Stamp explicit flat fee and validity window onto an unsigned transaction."""
+    txn.fee = fee
+    txn.first_valid_round = sp.first
+    txn.last_valid_round = sp.last
+    txn.genesis_hash = sp.gh
+    return txn
+
+
+def build_github_verify_txn(
+    app_id: int,
+    sender: str,
+    pr_url: bytes | str,
+    test_hash: bytes | str,
+    oidc_token: bytes | str,
+    params=None,
+):
+    """Build an unsigned ``github_verify`` transaction referencing dedicated GitHub boxes."""
+    from .EscrowContractClient import GithubVerifyArgs
+    from algokit_utils import CommonAppCallParams, BoxReference, AlgoAmount
+
+    _, sp, escrow_client = _create_escrow_client(app_id, sender, params=params)
+    built = escrow_client.create_transaction.github_verify(
+        args=GithubVerifyArgs(
+            pr_url=pr_url.encode("utf-8") if isinstance(pr_url, str) else pr_url,
+            test_hash=test_hash.encode("utf-8") if isinstance(test_hash, str) else test_hash,
+            oidc_token=oidc_token.encode("utf-8") if isinstance(oidc_token, str) else oidc_token,
+        ),
+        params=CommonAppCallParams(
+            sender=sender,
+            static_fee=AlgoAmount.from_micro_algo(1000),
+            box_references=[BoxReference(app_id=app_id, name=n) for n in GITHUB_VERIFY_BOXES],
+        ),
+    )
+    return _apply_suggested_params(built.transactions[0], sp, 1000)
+
+
+def build_set_github_status_txn(
+    app_id: int,
+    sender: str,
+    status: bytes | str,
+    params=None,
+):
+    """Build an unsigned ``set_github_status`` transaction referencing required boxes."""
+    from .EscrowContractClient import SetGithubStatusArgs
+    from algokit_utils import CommonAppCallParams, BoxReference, AlgoAmount
+
+    _, sp, escrow_client = _create_escrow_client(app_id, sender, params=params)
+    built = escrow_client.create_transaction.set_github_status(
+        args=SetGithubStatusArgs(
+            status=status.encode("utf-8") if isinstance(status, str) else status,
+        ),
+        params=CommonAppCallParams(
+            sender=sender,
+            static_fee=AlgoAmount.from_micro_algo(1000),
+            box_references=[BoxReference(app_id=app_id, name=n) for n in SET_GITHUB_STATUS_BOXES],
+        ),
+    )
+    return _apply_suggested_params(built.transactions[0], sp, 1000)
+
+
+def release_trustless(
+    app_id: int,
+    worker_address: str,
+    *,
+    creator_address: str | None = None,
+    treasury_address: str | None = None,
+    asset_id: int | None = None,
+) -> dict:
+    """Dispatch the trustless payout for a non-HITM bounty escrow (FR-003 / US3/AC1).
+
+    Builds a 2-transaction atomic group containing ``approve_work()`` and an
+    ephemeral DeleteApplication resource-padding call so all 11 escrow boxes,
+    up to 3 foreign accounts (worker, creator, treasury), and optional ASA
+    references stay within Algorand's 8-reference per-transaction cap while
+    funding inner transfers with a 6000 microALGO fee budget.
 
     In **sandbox** mode without a ``PLATFORM_PRIVATE_KEY``, a mock tx_id is
     returned so the gateway can be tested locally without a live node.
 
     Args:
-        app_id:         The Algorand Application ID of the escrow contract.
-        worker_address: The Algorand address of the worker receiving the payout.
+        app_id:           The Algorand Application ID of the escrow contract.
+        worker_address:   The Algorand address of the worker receiving the payout.
+        creator_address:  Optional creator address override (read from box if omitted).
+        treasury_address: Optional treasury address override (read from box if omitted).
+        asset_id:         Optional ASA ID override (read from box if omitted).
 
     Returns:
         dict with keys:
@@ -712,45 +861,96 @@ def release_trustless(app_id: int, worker_address: str) -> dict:
         return result
 
     try:
-        client = get_algod_client()
-        params = client.suggested_params()
-        params.flat_fee = True
-        params.fee = 2000  # cover inner transaction fee
-
-        from .EscrowContractClient import EscrowContractClient
-        from algokit_utils import AlgorandClient, CommonAppCallParams, BoxReference, AlgoAmount
-
-        algorand = AlgorandClient.from_clients(algod=client)
-        algorand.set_suggested_params_cache(params)
-
-        escrow_client = EscrowContractClient(
-            algorand=algorand,
-            app_id=app_id,
-            default_sender=platform_account.address
+        import copy
+        from algosdk import encoding
+        from algosdk.transaction import (
+            ApplicationCreateTxn,
+            OnComplete,
+            StateSchema,
+            assign_group_id,
+            wait_for_confirmation,
         )
+        from algokit_utils import CommonAppCallParams, BoxReference, AlgoAmount
+
+        client = get_algod_client()
+
+        is_hitm_raw = _read_escrow_box_bytes(client, app_id, b"is_hitm")
+        if is_hitm_raw and len(is_hitm_raw) == 8 and int.from_bytes(is_hitm_raw, "big") == 1:
+            result["error"] = (
+                "Cannot auto-approve in HITM mode: creator must sign approve_work()."
+            )
+            return result
+
+        if creator_address is None:
+            creator_raw = _read_escrow_box_bytes(client, app_id, b"creator_address")
+            if creator_raw and len(creator_raw) == 32:
+                creator_address = encoding.encode_address(creator_raw)
+
+        if treasury_address is None:
+            treasury_raw = _read_escrow_box_bytes(client, app_id, b"treasury_address")
+            if treasury_raw and len(treasury_raw) == 32:
+                treasury_address = encoding.encode_address(treasury_raw)
+
+        if asset_id is None:
+            asset_raw = _read_escrow_box_bytes(client, app_id, b"asset_id")
+            if asset_raw and len(asset_raw) == 8:
+                asset_id = int.from_bytes(asset_raw, "big")
+            else:
+                asset_id = 0
+
+        foreign_accounts: list[str] = []
+        for candidate in (worker_address, creator_address, treasury_address):
+            if (
+                candidate
+                and encoding.is_valid_address(candidate)
+                and candidate != platform_account.address
+                and candidate not in foreign_accounts
+            ):
+                foreign_accounts.append(candidate)
+
+        _, params, escrow_client = _create_escrow_client(
+            app_id,
+            platform_account.address,
+            client=client,
+        )
+        params.fee = APPROVE_WORK_FEE_MICROALGO
 
         built = escrow_client.create_transaction.approve_work(
             params=CommonAppCallParams(
                 sender=platform_account.address,
-                static_fee=AlgoAmount.from_micro_algo(2000),
+                static_fee=AlgoAmount.from_micro_algo(APPROVE_WORK_FEE_MICROALGO),
                 box_references=[
-                    BoxReference(app_id=app_id, name=n) for n in (
-                        b"state", b"worker_address", b"treasury_address"
-                    )
-                ]
+                    BoxReference(app_id=app_id, name=n) for n in APPROVE_WORK_PRIMARY_BOXES
+                ],
             )
         )
 
-        txn = built.transactions[0]
-        txn.fee = 2000
-        txn.first_valid_round = params.first
-        txn.last_valid_round = params.last
-        txn.genesis_hash = params.gh
+        txn0 = _apply_suggested_params(built.transactions[0], params, APPROVE_WORK_FEE_MICROALGO)
 
-        signed = txn.sign(platform_account.private_key)
-        tx_id = client.send_transaction(signed)
+        pad_params = copy.copy(params)
+        pad_params.flat_fee = True
+        pad_params.fee = 1000
 
-        from algosdk.transaction import wait_for_confirmation
+        txn1 = ApplicationCreateTxn(
+            sender=platform_account.address,
+            sp=pad_params,
+            on_complete=OnComplete.DeleteApplicationOC,
+            approval_program=EPHEMERAL_RESOURCE_PAD_TEAL_AVM12,
+            clear_program=EPHEMERAL_RESOURCE_PAD_TEAL_AVM12,
+            global_schema=StateSchema(0, 0),
+            local_schema=StateSchema(0, 0),
+            foreign_apps=[app_id],
+            boxes=[(app_id, n) for n in APPROVE_WORK_OVERFLOW_BOXES],
+            accounts=foreign_accounts or None,
+            foreign_assets=[asset_id] if (asset_id and asset_id > 0) else None,
+        )
+
+        assign_group_id([txn0, txn1])
+        signed_group = [
+            txn0.sign(platform_account.private_key),
+            txn1.sign(platform_account.private_key),
+        ]
+        tx_id = client.send_transactions(signed_group)
         wait_for_confirmation(client, tx_id, 4)
 
         print(f"[ALGOD] release_trustless: app={app_id} worker={worker_address} tx={tx_id}")
