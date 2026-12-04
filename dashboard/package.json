@@ -21,7 +21,7 @@
     "@txnlab/use-wallet-exodus": "^5.4.3",
     "@txnlab/use-wallet-react": "^5.4.3",
     "@walletconnect/modal": "^2.7.0",
-    "@walletconnect/sign-client": "^2.26.0",
+    "@walletconnect/sign-client": "^2.26.1",
     "@walletconnect/types": "^2.26.1",
     "algosdk": "^3.9.0",
     "comma-separated-tokens": "^2.0.3",
