@@ -2,6 +2,14 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Deployment target network (testnet or mainnet)"
+        type: choice
+        default: testnet
+        options:
+          - testnet
+          - mainnet
   workflow_call:
 
 permissions:
@@ -13,11 +21,14 @@ env:
   REGION: us-central1
   GATEWAY_SERVICE: algo-bounty-gateway
   FRONTEND_SERVICE: algo-bounty-frontend
+  MAINNET_GATEWAY_SERVICE: algo-bounty-gateway-mainnet
+  MAINNET_FRONTEND_SERVICE: algo-bounty-frontend-mainnet
   ESCROW_TEMPLATE_APP_ID: "766298802"
 
 jobs:
   deploy-testnet:
     name: Deploy Testnet Platform
+    if: github.event_name == 'workflow_call' || inputs.target == 'testnet'
     runs-on: ubuntu-latest
     environment: deployment # Routes this unified job through a single codeowner gate
 
@@ -54,6 +65,15 @@ jobs:
         service: ${{ env.GATEWAY_SERVICE }}
         image: ${{ env.IMAGE_TAG }}
         region: ${{ env.REGION }}
+        # Phase 1 singleton constraint:
+        #   --max-instances=1 is mandatory while RUN_INDEXER=true starts indexer_worker()
+        #   inside gateway/main.py's lifespan. Scaling gateway beyond 1 instance in Phase 1
+        #   would run duplicate indexer pollers against the same chain state and DB.
+        #   --min-instances=1 and --no-cpu-throttling keep the background loop alive.
+        # Phase 2 split:
+        #   Deploy gateway/worker.py as a dedicated singleton Cloud Run service
+        #   (algo-bounty-indexer with --max-instances=1) and set RUN_INDEXER=false on the
+        #   gateway so the HTTP API can scale horizontally (--max-instances > 1).
         flags: |
           --allow-unauthenticated
           --port=8080
@@ -64,9 +84,10 @@ jobs:
           --timeout=300
           --min-instances=1
           --no-cpu-throttling
-          --set-env-vars=ALGORAND_NETWORK=testnet,ESCROW_TEMPLATE_APP_ID=${{ env.ESCROW_TEMPLATE_APP_ID }}
-          --set-secrets=SUPABASE_URL=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-supabase-url:latest,DATABASE_URL=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-db-url:latest,SECRET_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-jwt-secret:latest,PLATFORM_PRIVATE_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty_platform_private_key:latest,GITHUB_WEBHOOK_SECRET=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-github-webhook-secret:latest,SUPABASE_SERVICE_ROLE_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty_supabase_service_role_key:latest,GITHUB_PRIVATE_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-github-private-key:latest
+          --set-env-vars=ALGORAND_NETWORK=testnet,ESCROW_TEMPLATE_APP_ID=${{ vars.TESTNET_ESCROW_TEMPLATE_APP_ID || env.ESCROW_TEMPLATE_APP_ID }},RUN_INDEXER=true,REQUIRE_SCREENING=true,KYA_SERVICE_URL=${{ vars.TESTNET_KYA_SERVICE_URL || 'http://localhost:8001' }},ADMIN_ADDRESS=${{ vars.TESTNET_ADMIN_ADDRESS || '' }},TREASURY_ADDRESS=${{ vars.TESTNET_TREASURY_ADDRESS || '' }}
+          --set-secrets=SUPABASE_URL=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-supabase-url:latest,DATABASE_URL=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-db-url:latest,SECRET_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-jwt-secret:latest,PLATFORM_PRIVATE_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty_platform_private_key:latest,GITHUB_WEBHOOK_SECRET=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-github-webhook-secret:latest,SUPABASE_SERVICE_ROLE_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty_supabase_service_role_key:latest,GITHUB_PRIVATE_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-github-private-key:latest,GITHUB_APP_ID=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-github-app-id:latest,GITHUB_TOKEN=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-github-token:latest,WEBHOOK_API_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-webhook-api-key:latest,KYA_API_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-kya-api-key:latest
 
+# Phase 2 dedicated indexer service template (pair with RUN_INDEXER=false on gateway):
 #    - name: Deploy Indexer to Cloud Run
 #      uses: google-github-actions/deploy-cloudrun@v3
 #      with:
@@ -114,6 +135,121 @@ jobs:
     - name: Post deployment summary
       if: success()
       run: |
-        echo "## AlgoBounty Deployment Successful" >> $GITHUB_STEP_SUMMARY
+        echo "## AlgoBounty TestNet Deployment Successful" >> $GITHUB_STEP_SUMMARY
         echo "- **Gateway**: ${{ steps.deploy_gateway.outputs.url }}" >> $GITHUB_STEP_SUMMARY
         echo "- **Frontend**: ${{ steps.deploy_frontend.outputs.url }}" >> $GITHUB_STEP_SUMMARY
+
+  deploy-mainnet:
+    name: Deploy Mainnet Platform
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'mainnet'
+    runs-on: ubuntu-latest
+    environment: mainnet
+
+    steps:
+    - name: Validate MainNet Prerequisites
+      env:
+        MAINNET_ESCROW_TEMPLATE_APP_ID: ${{ vars.MAINNET_ESCROW_TEMPLATE_APP_ID }}
+        MAINNET_ADMIN_ADDRESS: ${{ vars.MAINNET_ADMIN_ADDRESS }}
+        MAINNET_TREASURY_ADDRESS: ${{ vars.MAINNET_TREASURY_ADDRESS }}
+        MAINNET_KYA_SERVICE_URL: ${{ vars.MAINNET_KYA_SERVICE_URL }}
+        MAINNET_ALGOD_URL: ${{ vars.MAINNET_ALGOD_URL }}
+        MAINNET_INDEXER_URL: ${{ vars.MAINNET_INDEXER_URL }}
+      run: |
+        set -euo pipefail
+        if [[ -z "${MAINNET_ESCROW_TEMPLATE_APP_ID}" ]] || ! [[ "${MAINNET_ESCROW_TEMPLATE_APP_ID}" =~ ^[0-9]+$ ]] || (( MAINNET_ESCROW_TEMPLATE_APP_ID <= 0 )); then
+          echo "ERROR: vars.MAINNET_ESCROW_TEMPLATE_APP_ID must be a positive integer." >&2
+          exit 1
+        fi
+        if [[ "${MAINNET_ESCROW_TEMPLATE_APP_ID}" == "766298802" ]]; then
+          echo "ERROR: vars.MAINNET_ESCROW_TEMPLATE_APP_ID must not match the TestNet App ID (766298802)." >&2
+          exit 1
+        fi
+        for var_name in MAINNET_ADMIN_ADDRESS MAINNET_TREASURY_ADDRESS MAINNET_KYA_SERVICE_URL MAINNET_ALGOD_URL MAINNET_INDEXER_URL; do
+          if [[ -z "${!var_name}" ]]; then
+            echo "ERROR: vars.${var_name} must be configured in the mainnet environment." >&2
+            exit 1
+          fi
+        done
+
+    - name: Checkout Repository
+      uses: actions/checkout@v7
+
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@v3
+      with:
+        credentials_json: ${{ secrets.GCP_MAINNET_SA_KEY || secrets.GCP_SA_KEY }}
+
+    - name: Set up Cloud SDK
+      uses: google-github-actions/setup-gcloud@v3
+      with:
+        project_id: ${{ env.PROJECT_ID }}
+
+    - name: Configure Docker for GCR
+      run: gcloud auth configure-docker
+
+    - name: Generate MainNet Gateway Image Tag
+      run: |
+        echo "IMAGE_TAG=gcr.io/${{ env.PROJECT_ID }}/${{ env.MAINNET_GATEWAY_SERVICE }}:$(git rev-parse --short HEAD)-$(date +%s)" >> $GITHUB_ENV
+
+    - name: Build and Push MainNet Gateway Image
+      run: |
+        cp gateway/Dockerfile Dockerfile
+        gcloud builds submit . --tag "${{ env.IMAGE_TAG }}" --timeout=600
+
+    - name: Deploy MainNet Gateway to Cloud Run
+      id: deploy_gateway_mainnet
+      uses: google-github-actions/deploy-cloudrun@v3
+      with:
+        service: ${{ env.MAINNET_GATEWAY_SERVICE }}
+        image: ${{ env.IMAGE_TAG }}
+        region: ${{ env.REGION }}
+        # Phase 1 singleton constraint:
+        #   --max-instances=1 is mandatory while RUN_INDEXER=true starts indexer_worker()
+        #   inside gateway/main.py's lifespan. In Phase 2, split out gateway/worker.py
+        #   into a dedicated singleton service and set RUN_INDEXER=false on the gateway.
+        flags: |
+          --allow-unauthenticated
+          --port=8080
+          --memory=512Mi
+          --cpu=1
+          --concurrency=250
+          --max-instances=1
+          --timeout=300
+          --min-instances=1
+          --no-cpu-throttling
+          --set-env-vars=ALGORAND_NETWORK=mainnet,ESCROW_TEMPLATE_APP_ID=${{ vars.MAINNET_ESCROW_TEMPLATE_APP_ID }},RUN_INDEXER=true,REQUIRE_SCREENING=true,KYA_SERVICE_URL=${{ vars.MAINNET_KYA_SERVICE_URL }},ADMIN_ADDRESS=${{ vars.MAINNET_ADMIN_ADDRESS }},TREASURY_ADDRESS=${{ vars.MAINNET_TREASURY_ADDRESS }},MAINNET_ALGOD_URL=${{ vars.MAINNET_ALGOD_URL }},MAINNET_INDEXER_URL=${{ vars.MAINNET_INDEXER_URL }}
+          --set-secrets=SUPABASE_URL=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-supabase-url:latest,DATABASE_URL=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-db-url:latest,SECRET_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-jwt-secret:latest,PLATFORM_PRIVATE_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-platform-private-key:latest,GITHUB_WEBHOOK_SECRET=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-github-webhook-secret:latest,SUPABASE_SERVICE_ROLE_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-supabase-service-role-key:latest,GITHUB_PRIVATE_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-github-private-key:latest,GITHUB_APP_ID=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-github-app-id:latest,GITHUB_TOKEN=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-github-token:latest,WEBHOOK_API_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-webhook-api-key:latest,KYA_API_KEY=projects/${{ env.PROJECT_NUMBER }}/secrets/algobounty-mainnet-kya-api-key:latest
+
+    - name: Generate MainNet Frontend Image Tag
+      run: |
+        echo "FRONTEND_IMAGE_TAG=gcr.io/${{ env.PROJECT_ID }}/${{ env.MAINNET_FRONTEND_SERVICE }}:$(git rev-parse --short HEAD)-$(date +%s)" >> $GITHUB_ENV
+
+    - name: Build and Push MainNet Frontend Image
+      run: |
+        gcloud builds submit . \
+          --config=dashboard/cloudbuild.yaml \
+          --substitutions=_IMAGE="${{ env.FRONTEND_IMAGE_TAG }}",_NEXT_PUBLIC_API_URL="${{ steps.deploy_gateway_mainnet.outputs.url }}",_NEXT_PUBLIC_ALGORAND_NETWORK="mainnet"
+
+    - name: Deploy MainNet Frontend to Cloud Run
+      id: deploy_frontend_mainnet
+      uses: google-github-actions/deploy-cloudrun@v3
+      with:
+        service: ${{ env.MAINNET_FRONTEND_SERVICE }}
+        image: ${{ env.FRONTEND_IMAGE_TAG }}
+        region: ${{ env.REGION }}
+        flags: |
+          --allow-unauthenticated
+          --port=8080
+          --memory=512Mi
+          --cpu=1
+          --concurrency=250
+          --timeout=60
+          --min-instances=0
+          --set-env-vars=NODE_ENV=production,NEXT_PUBLIC_ALGORAND_NETWORK=mainnet
+
+    - name: Post MainNet deployment summary
+      if: success()
+      run: |
+        echo "## AlgoBounty MainNet Deployment Successful" >> $GITHUB_STEP_SUMMARY
+        echo "- **Gateway**: ${{ steps.deploy_gateway_mainnet.outputs.url }}" >> $GITHUB_STEP_SUMMARY
+        echo "- **Frontend**: ${{ steps.deploy_frontend_mainnet.outputs.url }}" >> $GITHUB_STEP_SUMMARY
