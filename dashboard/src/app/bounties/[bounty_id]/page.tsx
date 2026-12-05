@@ -42,7 +42,7 @@ export default function BountyDetailPage() {
   const router = useRouter()
   const bountyId = params.bounty_id as string
 
-  const { connected, address, jwt, signTransaction } = useAuth()
+  const { connected, address, jwt, signTransaction, signTransactionGroup } = useAuth()
   const toast = useToast()
   const { isFallbackMode, setFallbackMode } = useFallbackMode()
 
@@ -239,8 +239,12 @@ export default function BountyDetailPage() {
     if (!approvalTxn || !jwt) return
     try {
       setActionLoading(true)
-      const signedTxn = await signTransaction(approvalTxn.unsigned_txn)
-      await approveWork(bountyId, signedTxn, jwt)
+      const txnsToSign =
+        approvalTxn.unsigned_txns && approvalTxn.unsigned_txns.length > 0
+          ? approvalTxn.unsigned_txns
+          : [approvalTxn.unsigned_txn]
+      const signedTxns = await signTransactionGroup(txnsToSign)
+      await approveWork(bountyId, signedTxns.join(','), jwt)
       toast.success('Work approved! Funds released to worker. ✅')
       setShowApprovalModal(false)
       setApprovalTxn(null)

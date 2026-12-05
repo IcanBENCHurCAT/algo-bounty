@@ -85,6 +85,7 @@ class FeeFormatResponse(BaseModel):
 
 class ApproveTxnResponse(BaseModel):
     unsigned_txn: str
+    unsigned_txns: Optional[list[str]] = None
     fee_breakdown: FeeBreakdown
     fee_breakdown_display: FeeBreakdownDisplay
 
@@ -742,40 +743,20 @@ async def get_approve_txn(
     params.fee = 6000  # 5 inner payout transfers + 1 outer call = 6 fees (6000 microALGO)
     params.flat_fee = True
 
-    from ..EscrowContractClient import EscrowContractClient
-    from algokit_utils import AlgorandClient, CommonAppCallParams, BoxReference, AlgoAmount
-
-    algorand = AlgorandClient.from_clients(algod=client)
-    algorand.set_suggested_params_cache(params)
-
-    escrow_client = EscrowContractClient(
-        algorand=algorand,
-        app_id=b.app_id,
-        default_sender=current_user
-    )
-
-    built = escrow_client.create_transaction.approve_work(
-        params=CommonAppCallParams(
-            sender=current_user,
-            static_fee=AlgoAmount.from_micro_algo(params.fee),
-            box_references=[
-                BoxReference(app_id=b.app_id, name=n) for n in (
-                    b"state", b"escrow_amount", b"asset_id", b"payout_type",
-                    b"treasury_address", b"agent_address", b"creator_address"
-                )
-            ],
-            account_references=[b.worker]
-        )
-    )
-
-    approve_txn = built.transactions[0]
-    approve_txn.fee = params.fee
-    approve_txn.first_valid_round = params.first
-    approve_txn.last_valid_round = params.last
-    approve_txn.genesis_hash = params.gh
-
+    from ..algod_client import build_approve_work_group
     import algosdk.encoding as encoding
-    txn_b64 = encoding.msgpack_encode(approve_txn)
+
+    txns, _ = build_approve_work_group(
+        app_id=b.app_id,
+        sender=current_user,
+        worker_address=b.worker,
+        creator_address=b.creator,
+        asset_id=getattr(b, "asset_id", 0),
+        params=params,
+        client=client,
+    )
+    txns_b64 = [encoding.msgpack_encode(t) for t in txns]
+    txn_b64 = txns_b64[0]
     
 
     # Fee breakdown (FR-002, FR-004, FR-010)
@@ -818,6 +799,7 @@ async def get_approve_txn(
 
     return ApproveTxnResponse(
         unsigned_txn=txn_b64,
+        unsigned_txns=txns_b64,
         fee_breakdown=fee_breakdown,
         fee_breakdown_display=fee_display,
     )

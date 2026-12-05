@@ -33,6 +33,7 @@ interface AuthContextValue extends WalletAuthState {
   connect: (walletId: string) => Promise<void>
   disconnect: () => Promise<void>
   signTransaction: (unsignedTxnBase64: string) => Promise<string>
+  signTransactionGroup: (unsignedTxnsBase64: string[]) => Promise<string[]>
   refreshProfile: () => Promise<void>
 }
 
@@ -174,6 +175,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [signTransactions],
   )
 
+  const signTransactionGroup = useCallback(
+    async (unsignedTxnsBase64: string[]): Promise<string[]> => {
+      if (typeof window !== 'undefined' && window.localStorage.getItem('algobounty_connected') === 'true') {
+        return unsignedTxnsBase64.map(() => '')
+      }
+      const rawList = unsignedTxnsBase64.map(base64ToBytes)
+      const signed = await signTransactions(rawList)
+      if (!signed || signed.length !== rawList.length || signed.some((s) => !s)) {
+        throw new Error('Wallet rejected signing')
+      }
+      return signed.map((s) => bytesToBase64(s!))
+    },
+    [signTransactions],
+  )
+
   // ─── Refresh profile ───────────────────────────────────────────────────────
 
   const refreshProfile = useCallback(async () => {
@@ -247,6 +263,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     connect,
     disconnect,
     signTransaction,
+    signTransactionGroup,
     refreshProfile,
   }
 
