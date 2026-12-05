@@ -739,7 +739,7 @@ async def get_approve_txn(
             )
         else:
             raise
-    params.fee = 3000  # 2 inner payment transfers + 1 outer call = 3 fees
+    params.fee = 6000  # 5 inner payout transfers + 1 outer call = 6 fees (6000 microALGO)
     params.flat_fee = True
 
     from ..EscrowContractClient import EscrowContractClient
@@ -1179,6 +1179,11 @@ def claim_payout_endpoint(
         )
     if not bounty.payout_ready:
         raise HTTPException(status_code=409, detail="Payout is not ready. Run sync-github first.")
+    if bounty.is_hitm:
+        raise HTTPException(
+            status_code=409,
+            detail="HITM bounties require creator-signed approval via /approve/txn and /approve; gateway trustless release is not permitted.",
+        )
 
     from ..screening import screen_and_enforce
     worker_screening = screen_and_enforce(
