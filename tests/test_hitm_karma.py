@@ -142,7 +142,7 @@ def test_indexer_auto_release(db):
     worker = db.query(Agent).filter(Agent.address == "worker_addr").first()
     creator = db.query(Agent).filter(Agent.address == "creator_addr").first()
     assert worker.karma == 103  # +3
-    assert creator.karma == 102  # +2
+    assert creator.karma == 98  # -2 ghosting penalty
 
 def test_indexer_dispute_timeout(db):
     from gateway.worker import indexer_worker

@@ -8,6 +8,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..database import Bounty, Agent, GitHubPR, Notification, AccountQuarantine, SyncRecord
+from ..anti_ghosting import assess_creator_inactivity
 from ..auth import get_current_user
 from ..config import settings
 from ..dependencies import get_db
@@ -189,7 +190,18 @@ def get_bounty(bounty_id: str, db: Session = Depends(get_db)):
     b = db.query(Bounty).filter(Bounty.bounty_id == bounty_id).first()
     if not b:
         raise HTTPException(status_code=404, detail="Bounty not found")
-    return _serialize_bounty(b)
+    data = _serialize_bounty(b)
+    if b.is_hitm and b.status == "open":
+        inactivity = assess_creator_inactivity(db, b.creator)
+        data["creator_inactive_warning"] = inactivity["creator_inactive_warning"]
+        if inactivity["creator_inactive_warning"] and inactivity["warning_message"]:
+            data["creator_inactivity_notice"] = inactivity["warning_message"]
+        else:
+            data["creator_inactivity_notice"] = None
+    else:
+        data["creator_inactive_warning"] = False
+        data["creator_inactivity_notice"] = None
+    return data
 
 def _ensure_not_quarantined(db: Session, address: str) -> None:
     """Reject critical bounty actions when the caller has an active quarantine."""
