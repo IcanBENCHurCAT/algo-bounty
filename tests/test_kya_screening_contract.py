@@ -338,7 +338,7 @@ class TestKYAFailClosedBehavior:
                 "/api/v1/bounties",
                 json={
                     "description": "Fail closed screening test",
-                    "amount": 1_000_000,
+                    "amount": 10_000_000,
                     "repo_url": "https://github.com/IcanBENCHurCAT/algo-bounty",
                 },
                 headers={"Authorization": f"Bearer {token}"},
