@@ -233,6 +233,39 @@ def create_bounty(body: BountyCreate, db: Session = Depends(get_db), current_use
             "before this agent is operational.",
         )
 
+    # ─── Anti-spam guards (#166) ───────────────────────────────────
+    # Validate amount floor and concurrent open-bounty cap before screening,
+    # escrow deployment, or karma deduction.
+    if body.amount <= 0:
+        raise HTTPException(status_code=400, detail="Bounty amount must be greater than 0")
+
+    min_amount = settings.MIN_BOUNTY_AMOUNT_MICROALGO
+    if min_amount > 0 and body.amount < min_amount:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Bounty amount {body.amount} microALGO is below minimum floor of "
+                f"{min_amount} microALGO ({min_amount / 1_000_000:.2f} ALGO)."
+            ),
+        )
+
+    max_open = settings.MAX_OPEN_BOUNTIES_PER_CREATOR
+    if max_open > 0 and (agent.karma or 0) < settings.ANTI_SPAM_HIGH_KARMA_EXEMPT_THRESHOLD:
+        open_query = db.query(Bounty).filter(
+            Bounty.creator == current_user,
+            Bounty.status.in_(["open", "pending_funding"]),
+        )
+        if body.bounty_id:
+            open_query = open_query.filter(Bounty.bounty_id != body.bounty_id)
+        if open_query.count() >= max_open:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Concurrent open bounty limit ({max_open}) reached for creator. "
+                    "Complete or cancel existing bounties first."
+                ),
+            )
+
     bounty_id = body.bounty_id or f"b_{int(datetime.now(UTC).timestamp())}"
 
     # ─── Sanctions Screening: OFAC/PEP at Point of Entry via KYA (#180, #172) ───
