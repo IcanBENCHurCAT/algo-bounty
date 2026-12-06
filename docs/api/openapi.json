@@ -3907,6 +3907,22 @@
               }
             ],
             "title": "Worker Screening Hash"
+          },
+          "creator_inactive_warning": {
+            "type": "boolean",
+            "title": "Creator Inactive Warning",
+            "default": false
+          },
+          "creator_inactivity_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Creator Inactivity Notice"
           }
         },
         "type": "object",
