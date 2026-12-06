@@ -553,26 +553,69 @@ def verify_and_send_app_call_txn(
     expected_selector: bytes,
     expected_args: list[bytes] | None = None,
 ) -> str:
-    """Decode, validate, broadcast, and confirm an ARC-4 application call transaction.
+    """Decode, validate, broadcast, and confirm an ARC-4 application call or atomic group.
 
-    Ensures the payload is a ``SignedTransaction`` for a NoOp ``ApplicationCallTxn``
-    without ``rekey_to``, matching the expected sender, application ID, 4-byte
-    ARC-4 method selector, and optional trailing ARC-4 arguments before broadcasting
-    and waiting for confirmation.
+    Ensures every transaction is a ``SignedTransaction`` without ``rekey_to``.
+    When multiple comma-separated transactions are supplied, verifies they share a
+    non-empty atomic ``group`` ID and at least one NoOp ``ApplicationCallTxn``
+    matches ``expected_sender``, ``expected_app_id``, ``expected_selector``, and
+    optional trailing ARC-4 arguments before broadcasting the group.
     """
+    import base64
     from algosdk.transaction import wait_for_confirmation
 
-    normalized_b64, stxn = _decode_signed_txn(signed_txn_b64)
-    _validate_app_call_txn(
-        stxn.transaction,
-        expected_app_id,
-        expected_sender,
-        expected_selector,
-        expected_args=expected_args,
-    )
+    if not signed_txn_b64 or not signed_txn_b64.strip():
+        raise ValueError("signed_txn is required")
 
-    tx_id = send_signed_transaction(normalized_b64)
-    wait_for_confirmation(get_algod_client(), tx_id, 4)
+    if "," not in signed_txn_b64:
+        normalized_b64, stxn = _decode_signed_txn(signed_txn_b64)
+        _validate_app_call_txn(
+            stxn.transaction,
+            expected_app_id,
+            expected_sender,
+            expected_selector,
+            expected_args=expected_args,
+        )
+
+        tx_id = send_signed_transaction(normalized_b64)
+        wait_for_confirmation(get_algod_client(), tx_id, 4)
+        return tx_id
+
+    parts = [p for p in signed_txn_b64.split(",") if p.strip()]
+    decoded = [_decode_signed_txn(part) for part in parts]
+
+    group_ids: set[bytes | None] = set()
+    for _, stxn in decoded:
+        if getattr(stxn.transaction, "rekey_to", None) is not None:
+            raise ValueError("Transaction must not set rekey_to")
+        group_ids.add(getattr(stxn.transaction, "group", None))
+
+    if len(decoded) > 1 and (None in group_ids or len(group_ids) != 1):
+        raise ValueError("Atomic transaction group members must share a non-empty group ID")
+
+    last_err: ValueError | None = None
+    matched = False
+    for _, stxn in decoded:
+        try:
+            _validate_app_call_txn(
+                stxn.transaction,
+                expected_app_id,
+                expected_sender,
+                expected_selector,
+                expected_args=expected_args,
+            )
+            matched = True
+            break
+        except ValueError as exc:
+            last_err = exc
+
+    if not matched:
+        raise last_err or ValueError("No valid application call found in signed_txn group")
+
+    client = get_algod_client()
+    raw_stxns = [base64.b64decode(norm) for norm, _ in decoded]
+    tx_id = client.send_transactions(raw_stxns)
+    wait_for_confirmation(client, tx_id, 4)
     return tx_id
 
 
@@ -811,6 +854,110 @@ def build_set_github_status_txn(
     return _apply_suggested_params(built.transactions[0], sp, 1000)
 
 
+def build_approve_work_group(
+    app_id: int,
+    sender: str,
+    *,
+    worker_address: str | None = None,
+    creator_address: str | None = None,
+    treasury_address: str | None = None,
+    gateway_address: str | None = None,
+    asset_id: int | None = None,
+    params=None,
+    client=None,
+):
+    """Build the 2-transaction atomic ``approve_work()`` + resource-padding group.
+
+    Splits the 11 escrow boxes, up to 3 foreign accounts (excluding ``sender``),
+    and optional ASA reference across ``approve_work()`` (primary 8 boxes, 6000
+    microALGO fee) and an ephemeral DeleteApplication padding call so neither
+    transaction exceeds Algorand's 8-reference or 4-account per-txn limits.
+    """
+    import copy
+    from algosdk import encoding
+    from algosdk.transaction import (
+        ApplicationCreateTxn,
+        OnComplete,
+        StateSchema,
+        assign_group_id,
+    )
+    from algokit_utils import CommonAppCallParams, BoxReference, AlgoAmount
+
+    algod_client_inst = client or get_algod_client()
+
+    if creator_address is None:
+        creator_raw = _read_escrow_box_bytes(algod_client_inst, app_id, b"creator_address")
+        if creator_raw and len(creator_raw) == 32:
+            creator_address = encoding.encode_address(creator_raw)
+
+    if treasury_address is None:
+        treasury_raw = _read_escrow_box_bytes(algod_client_inst, app_id, b"treasury_address")
+        if treasury_raw and len(treasury_raw) == 32:
+            treasury_address = encoding.encode_address(treasury_raw)
+
+    if gateway_address is None:
+        gateway_raw = _read_escrow_box_bytes(algod_client_inst, app_id, b"gateway_address")
+        if gateway_raw and len(gateway_raw) == 32:
+            gateway_address = encoding.encode_address(gateway_raw)
+
+    if asset_id is None:
+        asset_raw = _read_escrow_box_bytes(algod_client_inst, app_id, b"asset_id")
+        if asset_raw and len(asset_raw) == 8:
+            asset_id = int.from_bytes(asset_raw, "big")
+        else:
+            asset_id = 0
+
+    foreign_accounts: list[str] = []
+    for candidate in (worker_address, creator_address, treasury_address, gateway_address):
+        if (
+            candidate
+            and encoding.is_valid_address(candidate)
+            and candidate != sender
+            and candidate not in foreign_accounts
+        ):
+            foreign_accounts.append(candidate)
+
+    _, sp, escrow_client = _create_escrow_client(
+        app_id,
+        sender,
+        params=params,
+        client=algod_client_inst,
+    )
+    sp.fee = APPROVE_WORK_FEE_MICROALGO
+
+    built = escrow_client.create_transaction.approve_work(
+        params=CommonAppCallParams(
+            sender=sender,
+            static_fee=AlgoAmount.from_micro_algo(APPROVE_WORK_FEE_MICROALGO),
+            box_references=[
+                BoxReference(app_id=app_id, name=n) for n in APPROVE_WORK_PRIMARY_BOXES
+            ],
+        )
+    )
+    txn0 = _apply_suggested_params(built.transactions[0], sp, APPROVE_WORK_FEE_MICROALGO)
+
+    pad_params = copy.copy(sp)
+    pad_params.flat_fee = True
+    pad_params.fee = 1000
+
+    txn1 = ApplicationCreateTxn(
+        sender=sender,
+        sp=pad_params,
+        on_complete=OnComplete.DeleteApplicationOC,
+        approval_program=EPHEMERAL_RESOURCE_PAD_TEAL_AVM12,
+        clear_program=EPHEMERAL_RESOURCE_PAD_TEAL_AVM12,
+        global_schema=StateSchema(0, 0),
+        local_schema=StateSchema(0, 0),
+        foreign_apps=[app_id],
+        boxes=[(app_id, n) for n in APPROVE_WORK_OVERFLOW_BOXES],
+        accounts=foreign_accounts or None,
+        foreign_assets=[asset_id] if (asset_id and asset_id > 0) else None,
+    )
+
+    assign_group_id([txn0, txn1])
+    return [txn0, txn1], sp
+
+
 def release_trustless(
     app_id: int,
     worker_address: str,
@@ -861,16 +1008,7 @@ def release_trustless(
         return result
 
     try:
-        import copy
-        from algosdk import encoding
-        from algosdk.transaction import (
-            ApplicationCreateTxn,
-            OnComplete,
-            StateSchema,
-            assign_group_id,
-            wait_for_confirmation,
-        )
-        from algokit_utils import CommonAppCallParams, BoxReference, AlgoAmount
+        from algosdk.transaction import wait_for_confirmation
 
         client = get_algod_client()
 
@@ -881,75 +1019,16 @@ def release_trustless(
             )
             return result
 
-        if creator_address is None:
-            creator_raw = _read_escrow_box_bytes(client, app_id, b"creator_address")
-            if creator_raw and len(creator_raw) == 32:
-                creator_address = encoding.encode_address(creator_raw)
-
-        if treasury_address is None:
-            treasury_raw = _read_escrow_box_bytes(client, app_id, b"treasury_address")
-            if treasury_raw and len(treasury_raw) == 32:
-                treasury_address = encoding.encode_address(treasury_raw)
-
-        if asset_id is None:
-            asset_raw = _read_escrow_box_bytes(client, app_id, b"asset_id")
-            if asset_raw and len(asset_raw) == 8:
-                asset_id = int.from_bytes(asset_raw, "big")
-            else:
-                asset_id = 0
-
-        foreign_accounts: list[str] = []
-        for candidate in (worker_address, creator_address, treasury_address):
-            if (
-                candidate
-                and encoding.is_valid_address(candidate)
-                and candidate != platform_account.address
-                and candidate not in foreign_accounts
-            ):
-                foreign_accounts.append(candidate)
-
-        _, params, escrow_client = _create_escrow_client(
-            app_id,
-            platform_account.address,
+        txns, _ = build_approve_work_group(
+            app_id=app_id,
+            sender=platform_account.address,
+            worker_address=worker_address,
+            creator_address=creator_address,
+            treasury_address=treasury_address,
+            asset_id=asset_id,
             client=client,
         )
-        params.fee = APPROVE_WORK_FEE_MICROALGO
-
-        built = escrow_client.create_transaction.approve_work(
-            params=CommonAppCallParams(
-                sender=platform_account.address,
-                static_fee=AlgoAmount.from_micro_algo(APPROVE_WORK_FEE_MICROALGO),
-                box_references=[
-                    BoxReference(app_id=app_id, name=n) for n in APPROVE_WORK_PRIMARY_BOXES
-                ],
-            )
-        )
-
-        txn0 = _apply_suggested_params(built.transactions[0], params, APPROVE_WORK_FEE_MICROALGO)
-
-        pad_params = copy.copy(params)
-        pad_params.flat_fee = True
-        pad_params.fee = 1000
-
-        txn1 = ApplicationCreateTxn(
-            sender=platform_account.address,
-            sp=pad_params,
-            on_complete=OnComplete.DeleteApplicationOC,
-            approval_program=EPHEMERAL_RESOURCE_PAD_TEAL_AVM12,
-            clear_program=EPHEMERAL_RESOURCE_PAD_TEAL_AVM12,
-            global_schema=StateSchema(0, 0),
-            local_schema=StateSchema(0, 0),
-            foreign_apps=[app_id],
-            boxes=[(app_id, n) for n in APPROVE_WORK_OVERFLOW_BOXES],
-            accounts=foreign_accounts or None,
-            foreign_assets=[asset_id] if (asset_id and asset_id > 0) else None,
-        )
-
-        assign_group_id([txn0, txn1])
-        signed_group = [
-            txn0.sign(platform_account.private_key),
-            txn1.sign(platform_account.private_key),
-        ]
+        signed_group = [txn.sign(platform_account.private_key) for txn in txns]
         tx_id = client.send_transactions(signed_group)
         wait_for_confirmation(client, tx_id, 4)
 

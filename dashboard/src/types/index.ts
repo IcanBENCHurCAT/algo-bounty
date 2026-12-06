@@ -216,6 +216,7 @@ export interface FeeBreakdownDisplay {
 
 export interface TxnGenWithBreakdown {
   unsigned_txn: string
+  unsigned_txns?: string[]
   fee_breakdown: FeeBreakdown
   fee_breakdown_display: FeeBreakdownDisplay
 }

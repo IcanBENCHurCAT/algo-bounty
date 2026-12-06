@@ -3157,6 +3157,20 @@
             "type": "string",
             "title": "Unsigned Txn"
           },
+          "unsigned_txns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unsigned Txns"
+          },
           "fee_breakdown": {
             "$ref": "#/components/schemas/FeeBreakdown"
           },
