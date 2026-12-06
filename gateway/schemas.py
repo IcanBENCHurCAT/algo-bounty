@@ -1,5 +1,7 @@
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
+
+from .anti_ghosting import MAX_HITM_REVIEW_DAYS, min_hitm_review_days_for_amount
 
 # Pydantic Schemas
 class AuthRequest(BaseModel):
@@ -28,6 +30,21 @@ class BountyCreate(BaseModel):
     authorized_app_id: Optional[int] = None
     hitm_enforced: Optional[bool] = None
     screening_status: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_hitm_review_days(self) -> "BountyCreate":
+        if self.hitm:
+            if not (1 <= self.hitm_review_days <= MAX_HITM_REVIEW_DAYS):
+                raise ValueError(
+                    f"hitm_review_days must be between 1 and {MAX_HITM_REVIEW_DAYS} days"
+                )
+            min_days = min_hitm_review_days_for_amount(self.amount)
+            if self.hitm_review_days < min_days:
+                raise ValueError(
+                    f"hitm_review_days must be at least {min_days} days for bounty amount "
+                    f"{self.amount} microALGO"
+                )
+        return self
 
 
 class BountyDeployResponse(BaseModel):
@@ -245,6 +262,8 @@ class BountyResponse(BaseModel):
     worker_screening_status: Optional[str] = None
     worker_screened_at: Optional[str] = None
     worker_screening_hash: Optional[str] = None
+    creator_inactive_warning: bool = False
+    creator_inactivity_notice: Optional[str] = None
 
 
 class ListBountiesResponse(BaseModel):

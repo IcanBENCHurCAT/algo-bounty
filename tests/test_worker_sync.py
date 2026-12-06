@@ -51,7 +51,7 @@ async def test_worker_hitm_auto_release(db_session, seeded_agents):
     worker = db_session.query(Agent).filter(Agent.address == "WORKER_ADDR").first()
     creator = db_session.query(Agent).filter(Agent.address == "CREATOR_ADDR").first()
     assert worker.karma == 33 # 30 + 3
-    assert creator.karma == 52 # 50 + 2
+    assert creator.karma == 48 # 50 - 2 ghosting penalty
 
 @pytest.mark.asyncio
 async def test_worker_claim_expired(db_session, seeded_agents):

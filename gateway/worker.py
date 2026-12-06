@@ -1,13 +1,17 @@
 import asyncio
+import logging
 import os
 import signal
 import base64
 from datetime import datetime, timezone, timedelta
+from gateway.anti_ghosting import HIGH_VALUE_THRESHOLD_MICROALGO
 from gateway.database import SessionLocal, Bounty, Agent, Evaluator, DisputeEvaluator
 from gateway.indexer import (
     poll_bounty_events, fetch_app_logs, read_box_value, sync_bounty_from_chain,
     read_box_uint64, read_box_address
 )
+
+logger = logging.getLogger(__name__)
 
 # Evaluators who fail to vote within this window are penalised and marked inactive.
 EVALUATOR_VOTE_DEADLINE_HOURS: int = int(os.environ.get("EVALUATOR_VOTE_DEADLINE_HOURS", os.environ.get("ARBITRATOR_VOTE_DEADLINE_HOURS", "48")))
@@ -188,11 +192,27 @@ async def indexer_worker():
                                     if bounty.status != "closed":
                                         bounty.status = "closed"
                                         bounty.payout_type = "PAYOUT"
-                                        # Karma: +3 worker, +2 creator
+                                        # Karma: +3 worker, -2 ghosting creator
                                         worker = agents_by_address.get(bounty.worker)
                                         if worker: worker.karma += 3
                                         creator = agents_by_address.get(bounty.creator)
-                                        if creator: creator.karma += 2
+                                        if creator: creator.karma -= 2
+                                        if (bounty.amount or 0) >= HIGH_VALUE_THRESHOLD_MICROALGO:
+                                            logger.warning(
+                                                "high_value_hitm_auto_release bounty_id=%s app_id=%s amount_microalgo=%s creator=%s worker=%s",
+                                                bounty.bounty_id,
+                                                bounty.app_id,
+                                                bounty.amount,
+                                                bounty.creator,
+                                                bounty.worker,
+                                                extra={
+                                                    "bounty_id": bounty.bounty_id,
+                                                    "app_id": bounty.app_id,
+                                                    "amount_microalgo": bounty.amount,
+                                                    "creator": bounty.creator,
+                                                    "worker": bounty.worker,
+                                                },
+                                            )
                                         changes_made = True
                                         print(f"[WORKER] Bounty {bounty.bounty_id} auto-released.")
 
