@@ -102,6 +102,10 @@ jobs:
       working-directory: dashboard
       run: npm run lint
 
+    - name: Dashboard unit tests
+      working-directory: dashboard
+      run: npm test
+
   # ── Dashboard Build Smoke Test ─────────────────────────────────────────────
   build-dashboard:
     name: Dashboard Build
