@@ -1,8 +1,15 @@
 /** @type {import('next').NextConfig} */
+const isStandalone = process.env.NEXT_OUTPUT_MODE === 'standalone'
+
 const nextConfig = {
-  // Required for multi-stage Docker builds — outputs a self-contained server
-  // in .next/standalone that only needs `node server.js` to run.
-  output: 'standalone',
+  // Default to static HTML export ('out/') for $0/mo static hosting (Cloudflare Pages / GitHub Pages / Vercel).
+  // Set NEXT_OUTPUT_MODE=standalone for containerized server builds (dashboard/Dockerfile).
+  output: isStandalone ? 'standalone' : 'export',
+
+  // Static export does not run Next.js's built-in image optimizer server.
+  images: {
+    unoptimized: true,
+  },
 
   // Silence Turbopack warning when custom webpack config is present in Next.js 16+
   turbopack: {},
