@@ -69,9 +69,9 @@ def test_oci_caddyfile_routes_and_security():
     assert CADDYFILE_PATH.is_file(), f"Missing {CADDYFILE_PATH}"
     caddy = CADDYFILE_PATH.read_text(encoding="utf-8")
     assert "admin off" in caddy
-    assert "algo-bounty.duckdns.org" in caddy
+    assert re.search(r"^algo-bounty\.duckdns\.org\s*\{", caddy, re.MULTILINE)
     assert "reverse_proxy gateway:8080" in caddy
-    assert "kya-service.duckdns.org" in caddy
+    assert re.search(r"^kya-service\.duckdns\.org\s*\{", caddy, re.MULTILINE)
     assert "reverse_proxy kya:3000" in caddy
 
 
