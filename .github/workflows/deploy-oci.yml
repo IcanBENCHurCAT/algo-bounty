@@ -1,0 +1,209 @@
+name: Build, Push & Auto-Deploy Gateway (OCI E2.1.Micro)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'dashboard/**'
+      - '.specify/**'
+      - 'specs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-oci-gateway-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: icanbenchurcat/algo-bounty-gateway
+
+jobs:
+  test:
+    name: Run Gateway Unit & Deploy Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio respx
+          pip install -r requirements.txt
+
+      - name: Run Gateway Core & OCI Deploy Tests
+        env:
+          PYTHONPATH: .
+          TESTING: "True"
+          SECRET_KEY: "ci_test_secret_key_at_least_32_characters_long"
+        run: |
+          pytest gateway/tests/ -q
+          pytest tests/test_oci_deploy_workflow.py tests/test_middleware.py tests/test_deploy_workflow.py -q
+
+  build-and-push:
+    name: Build & Publish Gateway Image
+    needs: [test]
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.tag.outputs.image_tag }}
+      short_sha: ${{ steps.tag.outputs.short_sha }}
+      push_latest: ${{ steps.tag.outputs.push_latest }}
+      should_deploy: ${{ steps.tag.outputs.should_deploy }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Determine Image Tag
+        id: tag
+        run: |
+          SHORT_SHA="$(echo ${{ github.sha }} | cut -c1-7)"
+          PUSH_LATEST="true"
+          SHOULD_DEPLOY="true"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            REMOTE_MAIN_SHA="$(git ls-remote origin refs/heads/main | awk '{print $1}')"
+            if [ -n "$REMOTE_MAIN_SHA" ] && [ "$REMOTE_MAIN_SHA" != "${{ github.sha }}" ]; then
+              echo "::notice::Commit ${{ github.sha }} is superseded by main HEAD ${REMOTE_MAIN_SHA}; skipping :latest tag update and deploy."
+              PUSH_LATEST="false"
+              SHOULD_DEPLOY="false"
+            fi
+          fi
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "push_latest=${PUSH_LATEST}" >> "$GITHUB_OUTPUT"
+          echo "should_deploy=${SHOULD_DEPLOY}" >> "$GITHUB_OUTPUT"
+          echo "Determined image tag: sha-${SHORT_SHA} (push_latest=${PUSH_LATEST}, should_deploy=${SHOULD_DEPLOY})"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker Metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable=${{ steps.tag.outputs.push_latest }}
+            type=raw,value=${{ steps.tag.outputs.image_tag }},enable=true
+            type=sha
+            type=ref,event=tag
+
+      - name: Build and Push Gateway Docker Image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./gateway/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Auto-Deploy Gateway to OCI E2.1.Micro
+    needs: [test, build-and-push]
+    if: needs.build-and-push.outputs.should_deploy == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Emergency Killswitch
+        run: |
+          if [ "${{ vars.DEPLOY_PAUSED }}" = "true" ]; then
+            echo "::error::Emergency deploy pause flag detected (vars.DEPLOY_PAUSED). Aborting deployment!"
+            exit 1
+          fi
+
+      - name: Check SSH Deploy Configuration
+        id: ssh_check
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::notice::Skipping SSH deploy because DEPLOY_HOST or DEPLOY_SSH_KEY is not configured."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup SSH Deploy Key
+        if: steps.ssh_check.outputs.enabled == 'true'
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Deploy Gateway via SSH & Compose
+        if: steps.ssh_check.outputs.enabled == 'true'
+        env:
+          NEW_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          REMOTE_USER="${DEPLOY_USER:-ubuntu}"
+          SSH_CMD="ssh -i ~/.ssh/id_ed25519 ${REMOTE_USER}@${DEPLOY_HOST}"
+          PULL_IMG="ghcr.io/${{ env.IMAGE_NAME }}:${NEW_TAG}"
+          echo "Deploying ${PULL_IMG} to ${REMOTE_USER}@${DEPLOY_HOST}..."
+          $SSH_CMD "docker pull ${PULL_IMG} && \
+            docker tag ${PULL_IMG} ghcr.io/${{ env.IMAGE_NAME }}:latest && \
+            cd /opt/services && \
+            GATEWAY_IMAGE=${PULL_IMG} docker compose up -d --no-deps gateway"
+
+          HEALTHY=false
+          for i in $(seq 1 18); do
+            if $SSH_CMD "cd /opt/services && docker compose exec -T gateway python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()\"" >/dev/null 2>&1; then
+              HEALTHY=true
+              break
+            fi
+            echo "Health probe attempt ${i}/18 pending..."
+            sleep 5
+          done
+
+          if [ "$HEALTHY" != "true" ]; then
+            echo "::error::Gateway health check did not pass within 90s after deployment."
+            exit 1
+          fi
+          echo "Gateway deployment verified healthy on tag ${NEW_TAG}."
+
+  notify:
+    name: Deployment Notification
+    needs: [test, build-and-push, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Render Deploy Summary
+        run: |
+          echo "### AlgoBounty Gateway OCI Deployment Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Deploy Status**: ${{ needs.deploy.result }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Commit**: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Image Tag**: \`${{ needs.build-and-push.outputs.image_tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Endpoint**: [https://algo-bounty.duckdns.org](https://algo-bounty.duckdns.org)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Timestamp**: $(date -u)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ needs.deploy.result }}" != "success" ] && [ "${{ needs.deploy.result }}" != "skipped" ]; then
+            echo "ALERT: Deployment failed. Check logs for details." >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -1,0 +1,118 @@
+# Co-hosted Option 2 stack for OCI Always Free 2nd VM.Standard.E2.1.Micro (1 GB RAM + 2 GB swap).
+# VM #1 remains dedicated to inkpanel; this stack co-hosts gateway + kya + caddy + watchtower.
+
+services:
+  gateway:
+    image: ${GATEWAY_IMAGE:-ghcr.io/icanbenchurcat/algo-bounty-gateway:latest}
+    restart: unless-stopped
+    mem_limit: 320m
+    memswap_limit: 640m
+    # Enforce single worker because RUN_INDEXER=true runs an embedded indexer task inside FastAPI lifespan.
+    command:
+      - gunicorn
+      - gateway.main:app
+      - -w
+      - "1"
+      - -k
+      - uvicorn.workers.UvicornWorker
+      - -b
+      - 0.0.0.0:8080
+      - --timeout
+      - "120"
+    expose:
+      - "8080"
+    env_file:
+      - path: .env.gateway
+        required: false
+    environment:
+      - PORT=8080
+      - RUN_INDEXER=true
+      - REQUIRE_SCREENING=${REQUIRE_SCREENING:-true}
+      - KYA_SERVICE_URL=http://kya:3000
+    depends_on:
+      kya:
+        condition: service_started
+    networks:
+      - services-net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health').getcode() == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  kya:
+    image: ${KYA_IMAGE:-ghcr.io/icanbenchurcat/kya:latest}
+    restart: unless-stopped
+    mem_limit: 192m
+    memswap_limit: 512m
+    expose:
+      - "3000"
+    env_file:
+      - path: .env.kya
+        required: false
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY:-${SUPABASE_KEY:-}}
+    volumes:
+      - kya_data:/app/data
+    networks:
+      - services-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/v1/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      gateway:
+        condition: service_started
+      kya:
+        condition: service_started
+    networks:
+      - services-net
+
+  watchtower:
+    image: containrrr/watchtower
+    restart: unless-stopped
+    mem_limit: 32m
+    command: --cleanup --label-enable --interval 300
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - services-net
+
+networks:
+  services-net:
+    driver: bridge
+
+volumes:
+  kya_data:
+    name: services_kya_data
+  caddy_data:
+    name: services_caddy_data
+  caddy_config:
+    name: services_caddy_config

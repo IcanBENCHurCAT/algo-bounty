@@ -14,8 +14,43 @@ Usage:
 import os
 import re
 import secrets
+from urllib.parse import urlsplit
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
+
+
+_DEFAULT_SUPABASE_CONNECT_SRC = "https://*.supabase.co"
+
+
+def _resolve_supabase_connect_src(supabase_url: str | None = None) -> str:
+    """Derive a safe CSP connect-src origin from SUPABASE_URL."""
+    raw = (
+        supabase_url if supabase_url is not None else os.environ.get("SUPABASE_URL", "")
+    ).strip()
+    if raw.lower().startswith(("http://", "https://")):
+        parsed = urlsplit(raw)
+        scheme = parsed.scheme.lower()
+        netloc = parsed.netloc
+        if (
+            scheme in ("http", "https")
+            and netloc
+            and not any(ch.isspace() or ch == ";" for ch in netloc)
+        ):
+            return f"{scheme}://{netloc}"
+    return _DEFAULT_SUPABASE_CONNECT_SRC
+
+
+def _build_csp_header(supabase_url: str | None = None) -> str:
+    """Build the Content-Security-Policy header with dynamic Supabase connect-src."""
+    supabase_origin = _resolve_supabase_connect_src(supabase_url)
+    return (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https:; "
+        "font-src 'self'; "
+        f"connect-src 'self' {supabase_origin};"
+    )
 
 
 # ── Default security headers ─────────────────────────────────────
@@ -24,14 +59,7 @@ _DEFAULT_HEADERS: dict[str, str] = {
     "X-Frame-Options": "DENY",
     "X-XSS-Protection": "1; mode=block",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
-    "Content-Security-Policy": (
-        "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-        "style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: https:; "
-        "font-src 'self'; "
-        "connect-src 'self' https://mtivcwposaunlsiefwre.supabase.co;"
-    ),
+    "Content-Security-Policy": _build_csp_header(),
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Cache-Control": "no-store",
 }
@@ -40,10 +68,26 @@ _DEFAULT_HEADERS: dict[str, str] = {
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Add security headers to every response."""
 
+    def __init__(self, app):
+        super().__init__(app)
+        self._cached_supabase_url: str | None = None
+        self._cached_csp: str = _DEFAULT_HEADERS["Content-Security-Policy"]
+
+    def _get_csp_header(self) -> str:
+        current_url = os.environ.get("SUPABASE_URL", "")
+        if current_url != self._cached_supabase_url:
+            self._cached_supabase_url = current_url
+            self._cached_csp = _build_csp_header(current_url)
+        return self._cached_csp
+
     async def dispatch(self, request: Request, call_next) -> Response:
         response = await call_next(request)
         for header, value in _DEFAULT_HEADERS.items():
-            response.headers[header] = value
+            response.headers[header] = (
+                self._get_csp_header()
+                if header == "Content-Security-Policy"
+                else value
+            )
         return response
 
 
