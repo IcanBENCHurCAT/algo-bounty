@@ -144,6 +144,38 @@ class Config:
     def KYA_API_KEY(self) -> str:
         return self.get_secret("KYA_API_KEY", "")
 
+    @staticmethod
+    def _get_non_negative_int_env(key: str, default: int) -> int:
+        """Read a non-negative integer from an env var, falling back to default."""
+        raw = os.environ.get(key)
+        if raw is not None:
+            stripped = raw.strip()
+            if stripped:
+                try:
+                    val = int(stripped)
+                    if val >= 0:
+                        return val
+                except ValueError:
+                    pass
+        return default
+
+    @property
+    def MIN_BOUNTY_AMOUNT_MICROALGO(self) -> int:
+        """Minimum bounty floor in microALGO (0 in sandbox, 10 ALGO on testnet/mainnet)."""
+        default = 0 if self.ALGORAND_NETWORK == "sandbox" else 10_000_000
+        return self._get_non_negative_int_env("MIN_BOUNTY_AMOUNT_MICROALGO", default)
+
+    @property
+    def MAX_OPEN_BOUNTIES_PER_CREATOR(self) -> int:
+        """Max concurrent open bounties per low-karma creator (0 disabled in sandbox, 5 otherwise)."""
+        default = 0 if self.ALGORAND_NETWORK == "sandbox" else 5
+        return self._get_non_negative_int_env("MAX_OPEN_BOUNTIES_PER_CREATOR", default)
+
+    @property
+    def ANTI_SPAM_HIGH_KARMA_EXEMPT_THRESHOLD(self) -> int:
+        """Minimum karma required to bypass concurrent open-bounty caps."""
+        return self._get_non_negative_int_env("ANTI_SPAM_HIGH_KARMA_EXEMPT_THRESHOLD", 50)
+
 REQUIRE_SCREENING: bool = False
 
 settings = Config()
