@@ -19,10 +19,12 @@ def test_get_allowed_origins_parses_static_frontend_origins():
     configured = get_allowed_origins(
         "https://algo-bounty.pages.dev, https://icanbenchurcat.github.io/ , https://*.algo-bounty.pages.dev"
     )
-    assert "https://algo-bounty.pages.dev" in configured
-    assert "https://icanbenchurcat.github.io" in configured
-    assert "https://*.algo-bounty.pages.dev" in configured
-    assert "http://localhost:3000" in configured
+    assert configured == [
+        *defaults,
+        "https://algo-bounty.pages.dev",
+        "https://icanbenchurcat.github.io",
+        "https://*.algo-bounty.pages.dev",
+    ]
 
 
 def test_cors_allowlist_middleware_accepts_cors_origins_env():
