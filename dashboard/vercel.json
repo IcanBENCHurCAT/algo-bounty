@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/bounties/:bounty_id",
+      "destination": "/bounties/_.html"
+    },
+    {
+      "source": "/agents/:address",
+      "destination": "/agents/_.html"
+    }
+  ]
+}

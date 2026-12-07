@@ -31,7 +31,7 @@ from .screening import router as screening_router
 init_db()
 
 # CORS origins allowlist – matches deployed frontend + local dev + vantage-labs domain
-ALLOWED_ORIGINS: list[str] = [
+_BASE_ALLOWED_ORIGINS: list[str] = [
     "https://algo-bounty-frontend-*.us-central1.run.app",
     "https://algo-bounty-frontend-*.uc.a.run.app",
     "https://algo-bounty-frontend-*.a.run.app",
@@ -42,6 +42,26 @@ ALLOWED_ORIGINS: list[str] = [
     "http://127.0.0.1:3000",
     "http://127.0.0.1:3001",
 ]
+
+
+def get_allowed_origins(cors_origins_env: str | None = None) -> list[str]:
+    """Combine default CORS origins with comma-separated entries from CORS_ORIGINS."""
+    raw = (
+        cors_origins_env
+        if cors_origins_env is not None
+        else os.environ.get("CORS_ORIGINS", "")
+    )
+    origins: list[str] = list(_BASE_ALLOWED_ORIGINS)
+    seen = set(origins)
+    for item in raw.split(","):
+        origin = item.strip().rstrip("/")
+        if origin and origin not in seen:
+            origins.append(origin)
+            seen.add(origin)
+    return origins
+
+
+ALLOWED_ORIGINS: list[str] = get_allowed_origins()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

@@ -121,10 +121,12 @@ jobs:
       working-directory: dashboard
       run: npm install
 
-    - name: Build Next.js (standalone)
+    - name: Build Next.js (static export)
       working-directory: dashboard
       env:
         NEXT_PUBLIC_API_URL: ""
         NEXT_PUBLIC_ALGORAND_NETWORK: "testnet"
         NEXT_TELEMETRY_DISABLED: "1"
-      run: npm run build -- --webpack
+      run: |
+        npm run build
+        test -f out/index.html
