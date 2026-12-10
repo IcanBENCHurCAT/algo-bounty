@@ -105,6 +105,11 @@ class AgentProfileResponse(BaseModel):
     steward_stablecoin_address: Optional[str] = None
     steward_of: Optional[str] = None
     steward_of_steward_address: Optional[str] = None
+    steward_identity_hash: Optional[str] = None
+    steward_vc_verified_at: Optional[str] = None
+    steward_revoked: bool = False
+    steward_revocation_reason: Optional[str] = None
+    has_steward_vc: bool = False
     # ─── Tax compliance fields (Legal #170) ───────────────────────────
     tax_jurisdiction: Optional[str] = None  # ISO 3166-1 alpha-2 country code
     tax_form_submitted: bool = False  # W-9 (US) or W-8BEN (non-US)
@@ -123,12 +128,69 @@ class StewardRegisterRequest(BaseModel):
     steward_name: str
     steward_email: str
     steward_stablecoin_address: Optional[str] = None
+    steward_wallet_address: Optional[str] = None
+    steward_vc: Optional[dict | str] = None
 
 class StewardRegisterResponse(BaseModel):
     status: str
     steward_name: str
     steward_email: str
     steward_verified: bool
+    steward_wallet_address: Optional[str] = None
+    steward_revoked: bool = False
+
+
+class StewardVerifyInitiateRequest(BaseModel):
+    steward_email: Optional[str] = None
+    steward_wallet_address: Optional[str] = None
+
+
+class StewardVerifyInitiateResponse(BaseModel):
+    status: str
+    attempt_id: str
+    steward_wallet_address: str
+    steward_email: str
+
+
+class StewardVerifyRequest(BaseModel):
+    steward_wallet_address: Optional[str] = None
+    attempt_id: Optional[str] = None
+    code: Optional[str] = None
+    steward_vc: Optional[dict | str] = None
+
+
+class StewardVerifyResponse(BaseModel):
+    status: str
+    steward_verified: bool
+    steward_wallet_address: str
+    steward_identity_hash: str
+    steward_vc_verified_at: str
+    steward_vc: dict
+
+
+class StewardDelegateRequest(BaseModel):
+    agent_address: str
+    steward_wallet_address: Optional[str] = None
+
+
+class StewardDelegateResponse(BaseModel):
+    status: str
+    steward_wallet_address: str
+    steward_identity_hash: str
+    delegated_agent_address: str
+    steward_verified: bool
+
+
+class StewardRevokeRequest(BaseModel):
+    reason: str = "Admin steward revocation"
+
+
+class StewardRevokeResponse(BaseModel):
+    status: str
+    steward_identifier: str
+    revoked_agents: list[str]
+    revoked_count: int
+    reason: str
 
 
 # ─── Tax compliance schemas (Legal #170) ──────────────────────────────────

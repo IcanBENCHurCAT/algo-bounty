@@ -10,6 +10,7 @@ os.environ["ALGORAND_NETWORK"] = "sandbox"
 os.environ["SECRET_KEY"] = "test_dummy_secret_key_at_least_32_characters_long"
 os.environ["TESTING"] = "True"
 os.environ["DATABASE_URL"] = "sqlite:///./test_all.db"
+os.environ.setdefault("REQUIRE_STEWARD_VC", "false")
 
 from gateway.main import app
 from gateway.dependencies import get_db

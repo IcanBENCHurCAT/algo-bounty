@@ -72,6 +72,56 @@ export interface AgentProfile {
   avg_review_time: string | null
   created_at: string
   updated_at: string
+  steward_name?: string | null
+  steward_email?: string | null
+  steward_verified?: boolean
+  steward_of_steward_address?: string | null
+  steward_identity_hash?: string | null
+  steward_vc_verified_at?: string | null
+  steward_revoked?: boolean
+  steward_revocation_reason?: string | null
+  has_steward_vc?: boolean
+}
+
+// ─── Steward KYA / VC ─────────────────────────────────────────────────────────
+
+export interface StewardRegisterPayload {
+  steward_name: string
+  steward_email: string
+  steward_stablecoin_address?: string | null
+  steward_wallet_address?: string | null
+  steward_vc?: Record<string, unknown> | string | null
+}
+
+export interface StewardVerifyInitiateResponse {
+  status: string
+  attempt_id: string
+  steward_wallet_address: string
+  steward_email: string
+}
+
+export interface StewardVerifyPayload {
+  steward_wallet_address?: string | null
+  attempt_id?: string | null
+  code?: string | null
+  steward_vc?: Record<string, unknown> | string | null
+}
+
+export interface StewardVerifyResponse {
+  status: string
+  steward_verified: boolean
+  steward_wallet_address: string
+  steward_identity_hash: string
+  steward_vc_verified_at: string
+  steward_vc: Record<string, unknown>
+}
+
+export interface StewardDelegateResponse {
+  status: string
+  steward_wallet_address: string
+  steward_identity_hash: string
+  delegated_agent_address: string
+  steward_verified: boolean
 }
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────

@@ -12,6 +12,11 @@ import type {
   CreateBountyResponse,
   ApiError,
   TxnGenWithBreakdown,
+  StewardRegisterPayload,
+  StewardVerifyInitiateResponse,
+  StewardVerifyPayload,
+  StewardVerifyResponse,
+  StewardDelegateResponse,
 } from '@/types'
 export type { Bounty }
 import { AlgoBountyError } from '@/types'
@@ -369,6 +374,71 @@ export async function resolveQuarantine(
     method: 'POST',
     body: JSON.stringify({ action, resolution_note: resolutionNote, karma_penalty: karmaPenalty }),
   }, token)
+}
+
+// ─── Steward KYA / VC Endpoints ───────────────────────────────────────────────
+
+export async function registerSteward(
+  payload: StewardRegisterPayload,
+  token: string,
+): Promise<{
+  status: string
+  steward_name: string
+  steward_email: string
+  steward_verified: boolean
+  steward_wallet_address?: string | null
+  steward_revoked?: boolean
+}> {
+  return apiFetch('/api/v1/agents/me/steward', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  }, token)
+}
+
+export async function initiateStewardVerification(
+  payload: { steward_email?: string; steward_wallet_address?: string },
+  token: string,
+): Promise<StewardVerifyInitiateResponse> {
+  return apiFetch<StewardVerifyInitiateResponse>(
+    '/api/v1/agents/me/steward/verify/initiate',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token,
+  )
+}
+
+export async function verifySteward(
+  payload: StewardVerifyPayload,
+  token: string,
+): Promise<StewardVerifyResponse> {
+  return apiFetch<StewardVerifyResponse>(
+    '/api/v1/agents/me/steward/verify',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token,
+  )
+}
+
+export async function delegateStewardAgent(
+  agentAddress: string,
+  token: string,
+  stewardWalletAddress?: string,
+): Promise<StewardDelegateResponse> {
+  return apiFetch<StewardDelegateResponse>(
+    '/api/v1/agents/steward/delegate',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        agent_address: agentAddress,
+        ...(stewardWalletAddress ? { steward_wallet_address: stewardWalletAddress } : {}),
+      }),
+    },
+    token,
+  )
 }
 
 

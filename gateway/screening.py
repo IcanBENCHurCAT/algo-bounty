@@ -542,6 +542,17 @@ def screen_and_enforce(
 
     if settings.REQUIRE_SCREENING and result.status == SCREENING_STATUS_BLOCKED:
         reason = result.reason or f"{role_label} address is blocked by OFAC/sanctions policy"
+        if db is not None:
+            try:
+                from .steward_vc import propagate_steward_revocation
+
+                propagate_steward_revocation(
+                    db,
+                    steward_address=address.strip(),
+                    reason=result.reason or f"{role_label} address blocked by OFAC/sanctions policy",
+                )
+            except Exception as exc:
+                logger.warning("Failed to propagate steward revocation for %s: %s", address, exc)
         raise HTTPException(
             status_code=403,
             detail=f"Sanctions screening blocked: {reason}",

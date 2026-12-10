@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 os.environ.setdefault("ALGORAND_NETWORK", "sandbox")
 os.environ.setdefault("SECRET_KEY", "test_dummy_secret_key_at_least_32_characters_long")
 os.environ.setdefault("TESTING", "True")
+os.environ.setdefault("REQUIRE_STEWARD_VC", "false")
 
 from gateway.database import Base
 

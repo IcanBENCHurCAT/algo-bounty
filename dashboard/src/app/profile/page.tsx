@@ -421,6 +421,121 @@ export default function ProfilePage() {
         </div>
       </div>
 
+      {/* Steward Identity & KYA Verification */}
+      <div style={sectionStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: '#f1f5f9' }}>
+            Steward Identity &amp; KYA Verification
+          </h2>
+          {profile?.steward_revoked ? (
+            <Badge variant="disputed" showDot>Revoked</Badge>
+          ) : profile?.steward_verified && profile?.has_steward_vc ? (
+            <Badge variant="approved" showDot>KYA Verified</Badge>
+          ) : profile?.steward_verified ? (
+            <Badge variant="open" showDot>Verified (Legacy)</Badge>
+          ) : profile?.steward_name ? (
+            <Badge variant="submitted" showDot>Pending KYA Verification</Badge>
+          ) : (
+            <Badge variant="default" showDot>Unregistered</Badge>
+          )}
+        </div>
+
+        {profile?.steward_revoked && (
+          <div
+            role="alert"
+            style={{
+              background: 'rgba(239,68,68,0.1)',
+              border: '1px solid rgba(239,68,68,0.35)',
+              borderRadius: '0.625rem',
+              padding: '0.875rem 1rem',
+              color: '#fca5a5',
+              fontSize: '0.875rem',
+              lineHeight: 1.5,
+            }}
+          >
+            <strong style={{ color: '#f87171', display: 'block', marginBottom: '0.25rem' }}>
+              Steward Revoked
+            </strong>
+            {profile.steward_revocation_reason || 'This steward binding has been revoked.'}
+          </div>
+        )}
+
+        {(profile?.steward_name ||
+          profile?.steward_of_steward_address ||
+          profile?.steward_identity_hash ||
+          profile?.steward_vc_verified_at) && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))',
+              gap: '1rem',
+            }}
+          >
+            {profile?.steward_name && (
+              <div>
+                <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: '#475569', fontWeight: 600, marginBottom: '0.375rem' }}>
+                  Steward Name
+                </div>
+                <span style={{ color: '#e2e8f0', fontSize: '0.9375rem', fontWeight: 600 }}>
+                  {profile.steward_name}
+                </span>
+              </div>
+            )}
+
+            {profile?.steward_of_steward_address && (
+              <div>
+                <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: '#475569', fontWeight: 600, marginBottom: '0.375rem' }}>
+                  Steward Wallet
+                </div>
+                <span
+                  title={profile.steward_of_steward_address}
+                  style={{
+                    fontFamily: 'monospace',
+                    fontSize: '0.875rem',
+                    color: '#a5b4fc',
+                  }}
+                >
+                  {profile.steward_of_steward_address.length > 20
+                    ? `${profile.steward_of_steward_address.slice(0, 10)}…${profile.steward_of_steward_address.slice(-6)}`
+                    : profile.steward_of_steward_address}
+                </span>
+              </div>
+            )}
+
+            {profile?.steward_identity_hash && (
+              <div>
+                <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: '#475569', fontWeight: 600, marginBottom: '0.375rem' }}>
+                  Identity Hash
+                </div>
+                <span
+                  title={profile.steward_identity_hash}
+                  style={{
+                    fontFamily: 'monospace',
+                    fontSize: '0.875rem',
+                    color: '#cbd5e1',
+                  }}
+                >
+                  {profile.steward_identity_hash.length > 22
+                    ? `${profile.steward_identity_hash.slice(0, 12)}…${profile.steward_identity_hash.slice(-8)}`
+                    : profile.steward_identity_hash}
+                </span>
+              </div>
+            )}
+
+            {profile?.steward_vc_verified_at && (
+              <div>
+                <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: '#475569', fontWeight: 600, marginBottom: '0.375rem' }}>
+                  VC Verified At
+                </div>
+                <span style={{ color: '#94a3b8', fontSize: '0.9375rem' }}>
+                  {new Date(profile.steward_vc_verified_at).toLocaleString()}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Quick links */}
       <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
         <Link href="/create">
