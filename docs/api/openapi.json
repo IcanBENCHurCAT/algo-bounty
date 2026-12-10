@@ -1207,6 +1207,147 @@
         ]
       }
     },
+    "/api/v1/agents/me/steward/verify/initiate": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Initiate KYA email OTP verification for steward",
+        "description": "Start KYA email verification for the authenticated agent's human steward wallet.",
+        "operationId": "initiate_steward_verification_api_v1_agents_me_steward_verify_initiate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StewardVerifyInitiateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StewardVerifyInitiateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agents/me/steward/verify": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Verify steward via KYA and bind W3C Verifiable Credential",
+        "description": "Complete KYA email OTP verification, validate a provided W3C VC, or verify an already-verified KYA steward wallet.",
+        "operationId": "verify_steward_api_v1_agents_me_steward_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StewardVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StewardVerifyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agents/steward/delegate": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Delegate steward verification to another agent wallet",
+        "description": "Bind a target agent wallet to the authenticated steward's verified W3C Verifiable Credential.",
+        "operationId": "delegate_steward_to_agent_api_v1_agents_steward_delegate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StewardDelegateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StewardDelegateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/agents/steward/{steward_address}": {
       "get": {
         "tags": [
@@ -1875,6 +2016,63 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/stewards/{steward_identifier}/revoke": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Revoke Human Steward and Linked Agents",
+        "operationId": "admin_revoke_steward_api_v1_admin_stewards__steward_identifier__revoke_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "steward_identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Steward Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StewardRevokeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StewardRevokeResponse"
+                }
               }
             }
           },
@@ -2956,6 +3154,49 @@
               }
             ],
             "title": "Steward Of Steward Address"
+          },
+          "steward_identity_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Identity Hash"
+          },
+          "steward_vc_verified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Vc Verified At"
+          },
+          "steward_revoked": {
+            "type": "boolean",
+            "title": "Steward Revoked",
+            "default": false
+          },
+          "steward_revocation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Revocation Reason"
+          },
+          "has_steward_vc": {
+            "type": "boolean",
+            "title": "Has Steward Vc",
+            "default": false
           },
           "tax_jurisdiction": {
             "anyOf": [
@@ -4710,6 +4951,63 @@
         ],
         "title": "ScreeningResponse"
       },
+      "StewardDelegateRequest": {
+        "properties": {
+          "agent_address": {
+            "type": "string",
+            "title": "Agent Address"
+          },
+          "steward_wallet_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Wallet Address"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_address"
+        ],
+        "title": "StewardDelegateRequest"
+      },
+      "StewardDelegateResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "steward_wallet_address": {
+            "type": "string",
+            "title": "Steward Wallet Address"
+          },
+          "steward_identity_hash": {
+            "type": "string",
+            "title": "Steward Identity Hash"
+          },
+          "delegated_agent_address": {
+            "type": "string",
+            "title": "Delegated Agent Address"
+          },
+          "steward_verified": {
+            "type": "boolean",
+            "title": "Steward Verified"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "steward_wallet_address",
+          "steward_identity_hash",
+          "delegated_agent_address",
+          "steward_verified"
+        ],
+        "title": "StewardDelegateResponse"
+      },
       "StewardRegisterRequest": {
         "properties": {
           "steward_name": {
@@ -4730,6 +5028,32 @@
               }
             ],
             "title": "Steward Stablecoin Address"
+          },
+          "steward_wallet_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Wallet Address"
+          },
+          "steward_vc": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Vc"
           }
         },
         "type": "object",
@@ -4757,6 +5081,22 @@
           "steward_verified": {
             "type": "boolean",
             "title": "Steward Verified"
+          },
+          "steward_wallet_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Wallet Address"
+          },
+          "steward_revoked": {
+            "type": "boolean",
+            "title": "Steward Revoked",
+            "default": false
           }
         },
         "type": "object",
@@ -4767,6 +5107,202 @@
           "steward_verified"
         ],
         "title": "StewardRegisterResponse"
+      },
+      "StewardRevokeRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": "Admin steward revocation"
+          }
+        },
+        "type": "object",
+        "title": "StewardRevokeRequest"
+      },
+      "StewardRevokeResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "steward_identifier": {
+            "type": "string",
+            "title": "Steward Identifier"
+          },
+          "revoked_agents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Revoked Agents"
+          },
+          "revoked_count": {
+            "type": "integer",
+            "title": "Revoked Count"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "steward_identifier",
+          "revoked_agents",
+          "revoked_count",
+          "reason"
+        ],
+        "title": "StewardRevokeResponse"
+      },
+      "StewardVerifyInitiateRequest": {
+        "properties": {
+          "steward_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Email"
+          },
+          "steward_wallet_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Wallet Address"
+          }
+        },
+        "type": "object",
+        "title": "StewardVerifyInitiateRequest"
+      },
+      "StewardVerifyInitiateResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "attempt_id": {
+            "type": "string",
+            "title": "Attempt Id"
+          },
+          "steward_wallet_address": {
+            "type": "string",
+            "title": "Steward Wallet Address"
+          },
+          "steward_email": {
+            "type": "string",
+            "title": "Steward Email"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "attempt_id",
+          "steward_wallet_address",
+          "steward_email"
+        ],
+        "title": "StewardVerifyInitiateResponse"
+      },
+      "StewardVerifyRequest": {
+        "properties": {
+          "steward_wallet_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Wallet Address"
+          },
+          "attempt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt Id"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "steward_vc": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Vc"
+          }
+        },
+        "type": "object",
+        "title": "StewardVerifyRequest"
+      },
+      "StewardVerifyResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "steward_verified": {
+            "type": "boolean",
+            "title": "Steward Verified"
+          },
+          "steward_wallet_address": {
+            "type": "string",
+            "title": "Steward Wallet Address"
+          },
+          "steward_identity_hash": {
+            "type": "string",
+            "title": "Steward Identity Hash"
+          },
+          "steward_vc_verified_at": {
+            "type": "string",
+            "title": "Steward Vc Verified At"
+          },
+          "steward_vc": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Steward Vc"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "steward_verified",
+          "steward_wallet_address",
+          "steward_identity_hash",
+          "steward_vc_verified_at",
+          "steward_vc"
+        ],
+        "title": "StewardVerifyResponse"
       },
       "SyncGithubResponse": {
         "properties": {

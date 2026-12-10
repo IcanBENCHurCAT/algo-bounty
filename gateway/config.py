@@ -136,6 +136,25 @@ class Config:
     def REQUIRE_SCREENING(self):
         self._require_screening = None
 
+    _require_steward_vc: Optional[bool] = None
+
+    @property
+    def REQUIRE_STEWARD_VC(self) -> bool:
+        if self._require_steward_vc is not None:
+            return self._require_steward_vc
+        raw = os.environ.get("REQUIRE_STEWARD_VC")
+        if raw is None:
+            return self.ALGORAND_NETWORK != "sandbox"
+        return raw.strip().lower() in ("true", "1", "yes")
+
+    @REQUIRE_STEWARD_VC.setter
+    def REQUIRE_STEWARD_VC(self, val: bool):
+        self._require_steward_vc = bool(val)
+
+    @REQUIRE_STEWARD_VC.deleter
+    def REQUIRE_STEWARD_VC(self):
+        self._require_steward_vc = None
+
     @property
     def KYA_SERVICE_URL(self) -> str:
         return self.get_secret("KYA_SERVICE_URL", "http://localhost:8001")
@@ -143,6 +162,10 @@ class Config:
     @property
     def KYA_API_KEY(self) -> str:
         return self.get_secret("KYA_API_KEY", "")
+
+    @property
+    def KYA_PUBLIC_KEY(self) -> str:
+        return self.get_secret("KYA_PUBLIC_KEY", "")
 
     @staticmethod
     def _get_non_negative_int_env(key: str, default: int) -> int:
@@ -177,5 +200,6 @@ class Config:
         return self._get_non_negative_int_env("ANTI_SPAM_HIGH_KARMA_EXEMPT_THRESHOLD", 50)
 
 REQUIRE_SCREENING: bool = False
+REQUIRE_STEWARD_VC: bool = False
 
 settings = Config()

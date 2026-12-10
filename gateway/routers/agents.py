@@ -1,13 +1,30 @@
+import json
 from datetime import datetime, timezone
 from ..schemas import (AgentProfileResponse, AgentLinkGitHub,
     StewardRegisterRequest, StewardRegisterResponse,
+    StewardVerifyInitiateRequest, StewardVerifyInitiateResponse,
+    StewardVerifyRequest, StewardVerifyResponse,
+    StewardDelegateRequest, StewardDelegateResponse,
     TaxUpdateRequest, TaxUpdateResponse, PayoutSummaryResponse,
     WithholdingConfigResponse)
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from ..config import settings
 from ..database import Agent
 from ..auth import get_current_user
 from ..dependencies import get_db
+from ..screening import SCREENING_STATUS_BLOCKED
+from ..steward_vc import (
+    build_w3c_steward_vc,
+    complete_kya_email_verification,
+    fetch_kya_wallet_verification,
+    initiate_kya_email_verification,
+    is_steward_revoked_in_db,
+    parse_and_validate_steward_vc,
+    propagate_steward_revocation,
+    screen_steward_address,
+    verify_steward_vc_and_revocation,
+)
 
 # Tax withholding rates by jurisdiction (simplified schedule)
 TAX_WITHHOLDING_SCHEDULE = {
@@ -61,6 +78,15 @@ def _agent_to_dict(agent: Agent) -> dict:
         "steward_stablecoin_address": agent.steward_stablecoin_address,
         "steward_of": agent.steward_of,
         "steward_of_steward_address": agent.steward_of_steward_address,
+        "steward_identity_hash": getattr(agent, "steward_identity_hash", None),
+        "steward_vc_verified_at": (
+            agent.steward_vc_verified_at.isoformat()
+            if getattr(agent, "steward_vc_verified_at", None)
+            else None
+        ),
+        "steward_revoked": bool(getattr(agent, "steward_revoked", False)),
+        "steward_revocation_reason": getattr(agent, "steward_revocation_reason", None),
+        "has_steward_vc": bool(getattr(agent, "steward_vc", None)),
         "tax_jurisdiction": agent.tax_jurisdiction,
         "tax_form_submitted": agent.tax_form_submitted,
         "tax_form_date": agent.tax_form_date.isoformat() if agent.tax_form_date else None,
@@ -129,10 +155,26 @@ def register_steward(body: StewardRegisterRequest, db: Session = Depends(get_db)
     if not agent:
         raise HTTPException(status_code=404, detail="Agent profile missing")
 
+    if getattr(agent, "steward_revoked", False):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Steward has been revoked: {agent.steward_revocation_reason or 'revoked'}",
+        )
+
+    steward_wallet = (body.steward_wallet_address or "").strip() or agent.steward_of_steward_address or current_user
+    rev_reason = is_steward_revoked_in_db(db, steward_address=steward_wallet)
+    if rev_reason:
+        propagate_steward_revocation(db, steward_address=steward_wallet, reason=rev_reason)
+        raise HTTPException(status_code=403, detail=f"Steward has been revoked: {rev_reason}")
+
     agent.steward_name = body.steward_name
     agent.steward_email = body.steward_email
     agent.steward_stablecoin_address = body.steward_stablecoin_address
-    agent.steward_verified = True
+    agent.steward_of_steward_address = steward_wallet
+    if settings.REQUIRE_STEWARD_VC:
+        agent.steward_verified = False
+    else:
+        agent.steward_verified = True
     db.commit()
     db.refresh(agent)
 
@@ -141,6 +183,222 @@ def register_steward(body: StewardRegisterRequest, db: Session = Depends(get_db)
         "steward_name": agent.steward_name,
         "steward_email": agent.steward_email,
         "steward_verified": agent.steward_verified,
+        "steward_wallet_address": agent.steward_of_steward_address,
+        "steward_revoked": bool(agent.steward_revoked),
+    }
+
+
+@router.post(
+    "/me/steward/verify/initiate",
+    response_model=StewardVerifyInitiateResponse,
+    summary="Initiate KYA email OTP verification for steward",
+    description="Start KYA email verification for the authenticated agent's human steward wallet.",
+)
+def initiate_steward_verification(
+    body: StewardVerifyInitiateRequest,
+    db: Session = Depends(get_db),
+    current_user: str = Depends(get_current_user),
+):
+    agent = db.query(Agent).filter(Agent.address == current_user).first()
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent profile missing")
+    if getattr(agent, "steward_revoked", False):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Steward has been revoked: {agent.steward_revocation_reason or 'revoked'}",
+        )
+
+    email = (body.steward_email or agent.steward_email or "").strip()
+    steward_wallet = (body.steward_wallet_address or agent.steward_of_steward_address or current_user).strip()
+    if not email:
+        raise HTTPException(status_code=400, detail="Steward email is required for verification")
+
+    rev_reason = is_steward_revoked_in_db(db, steward_address=steward_wallet)
+    if rev_reason:
+        raise HTTPException(status_code=403, detail=f"Steward has been revoked: {rev_reason}")
+
+    changed = False
+    if agent.steward_email != email:
+        agent.steward_email = email
+        changed = True
+    if agent.steward_of_steward_address != steward_wallet:
+        agent.steward_of_steward_address = steward_wallet
+        changed = True
+    if changed:
+        db.commit()
+
+    res = initiate_kya_email_verification(email, steward_wallet)
+    return {
+        "status": "otp_sent",
+        "attempt_id": res["attemptId"],
+        "steward_wallet_address": steward_wallet,
+        "steward_email": email,
+    }
+
+
+@router.post(
+    "/me/steward/verify",
+    response_model=StewardVerifyResponse,
+    summary="Verify steward via KYA and bind W3C Verifiable Credential",
+    description="Complete KYA email OTP verification, validate a provided W3C VC, or verify an already-verified KYA steward wallet.",
+)
+def verify_steward(
+    body: StewardVerifyRequest,
+    db: Session = Depends(get_db),
+    current_user: str = Depends(get_current_user),
+):
+    agent = db.query(Agent).filter(Agent.address == current_user).first()
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent profile missing")
+    if getattr(agent, "steward_revoked", False):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Steward has been revoked: {agent.steward_revocation_reason or 'revoked'}",
+        )
+
+    steward_wallet = (body.steward_wallet_address or agent.steward_of_steward_address or current_user).strip()
+
+    if body.attempt_id and body.code:
+        res = complete_kya_email_verification(body.attempt_id, body.code, steward_wallet)
+        claim = res.get("claim")
+        if not isinstance(claim, dict):
+            raise HTTPException(status_code=403, detail="KYA did not return a valid verification claim")
+        vc_dict = build_w3c_steward_vc(claim, steward_wallet, steward_name=agent.steward_name)
+    elif body.steward_vc:
+        try:
+            vc_dict = parse_and_validate_steward_vc(body.steward_vc, expected_wallet=steward_wallet)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=f"Invalid steward Verifiable Credential: {exc}") from exc
+
+        lookup = fetch_kya_wallet_verification(steward_wallet)
+        lookup_claim = lookup.get("claim")
+        if lookup.get("isVerified") and isinstance(lookup_claim, dict) and lookup_claim.get("identityHash"):
+            expected_hash = str(lookup_claim["identityHash"]).strip().lower()
+            vc_hash = str(vc_dict["credentialSubject"]["identityHash"]).strip().lower()
+            if expected_hash != vc_hash:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Steward VC identityHash does not match KYA wallet verification",
+                )
+    else:
+        lookup = fetch_kya_wallet_verification(steward_wallet)
+        if not lookup.get("isVerified") or not lookup.get("claim"):
+            raise HTTPException(status_code=403, detail="Steward wallet is not verified in KYA")
+        vc_dict = build_w3c_steward_vc(lookup["claim"], steward_wallet, steward_name=agent.steward_name)
+
+    identity_hash = vc_dict["credentialSubject"]["identityHash"].lower()
+    rev_reason = is_steward_revoked_in_db(
+        db,
+        steward_address=steward_wallet,
+        identity_hash=identity_hash,
+    )
+    if rev_reason:
+        propagate_steward_revocation(
+            db,
+            steward_address=steward_wallet,
+            identity_hash=identity_hash,
+            reason=rev_reason,
+        )
+        raise HTTPException(status_code=403, detail=f"Steward has been revoked: {rev_reason}")
+
+    result = screen_steward_address(steward_wallet, db=db)
+    if result.status == SCREENING_STATUS_BLOCKED:
+        match_reason = result.reason or "blocked"
+        propagate_steward_revocation(
+            db,
+            steward_address=steward_wallet,
+            identity_hash=identity_hash,
+            reason=f"OFAC/sanctions match: {match_reason}",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=f"Steward revoked due to OFAC/sanctions match: {match_reason}",
+        )
+
+    verified_dt = datetime.now(timezone.utc)
+    issuance_raw = vc_dict.get("issuanceDate")
+    if isinstance(issuance_raw, str) and issuance_raw.strip():
+        try:
+            parsed_dt = datetime.fromisoformat(issuance_raw.strip().replace("Z", "+00:00"))
+            verified_dt = parsed_dt if parsed_dt.tzinfo is not None else parsed_dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+
+    agent.steward_of_steward_address = steward_wallet
+    agent.steward_vc = json.dumps(vc_dict)
+    agent.steward_identity_hash = identity_hash
+    agent.steward_vc_verified_at = verified_dt
+    agent.steward_verified = True
+    agent.steward_revoked = False
+    agent.steward_revocation_reason = None
+    db.commit()
+    db.refresh(agent)
+
+    return {
+        "status": "verified",
+        "steward_verified": True,
+        "steward_wallet_address": steward_wallet,
+        "steward_identity_hash": identity_hash,
+        "steward_vc_verified_at": verified_dt.isoformat(),
+        "steward_vc": vc_dict,
+    }
+
+
+@router.post(
+    "/steward/delegate",
+    response_model=StewardDelegateResponse,
+    summary="Delegate steward verification to another agent wallet",
+    description="Bind a target agent wallet to the authenticated steward's verified W3C Verifiable Credential.",
+)
+def delegate_steward_to_agent(
+    body: StewardDelegateRequest,
+    db: Session = Depends(get_db),
+    current_user: str = Depends(get_current_user),
+):
+    caller = db.query(Agent).filter(Agent.address == current_user).first()
+    if not caller or getattr(caller, "steward_revoked", False) or not caller.steward_verified:
+        raise HTTPException(
+            status_code=403,
+            detail="Verified, non-revoked steward is required to delegate agents",
+        )
+
+    caller_steward_wallet = (caller.steward_of_steward_address or current_user).strip()
+    if body.steward_wallet_address and body.steward_wallet_address.strip() != caller_steward_wallet:
+        raise HTTPException(
+            status_code=403,
+            detail="Cannot delegate on behalf of a different steward wallet",
+        )
+
+    verify_steward_vc_and_revocation(db, caller, action="steward_delegate")
+
+    target_addr = body.agent_address.strip()
+    if not target_addr:
+        raise HTTPException(status_code=400, detail="agent_address is required")
+
+    target = db.query(Agent).filter(Agent.address == target_addr).first()
+    if not target:
+        target = Agent(address=target_addr, karma=25)
+        db.add(target)
+
+    target.steward_name = caller.steward_name
+    target.steward_email = caller.steward_email
+    target.steward_stablecoin_address = caller.steward_stablecoin_address
+    target.steward_of = caller.steward_of
+    target.steward_of_steward_address = caller_steward_wallet
+    target.steward_vc = caller.steward_vc
+    target.steward_identity_hash = caller.steward_identity_hash
+    target.steward_vc_verified_at = caller.steward_vc_verified_at
+    target.steward_verified = True
+    target.steward_revoked = False
+    target.steward_revocation_reason = None
+    db.commit()
+
+    return {
+        "status": "delegated",
+        "steward_wallet_address": caller_steward_wallet,
+        "steward_identity_hash": caller.steward_identity_hash or "",
+        "delegated_agent_address": target_addr,
+        "steward_verified": True,
     }
 
 @router.get(

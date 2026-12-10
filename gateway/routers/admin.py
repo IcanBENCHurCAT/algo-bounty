@@ -1,3 +1,4 @@
+import re
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone
@@ -7,9 +8,15 @@ from pydantic import BaseModel
 from ..database import Bounty, Agent, AccountQuarantine
 from ..dependencies import get_db
 from ..auth import is_admin
-from ..schemas import AdminResolveRequest, AdminResolveResponse
+from ..schemas import (
+    AdminResolveRequest,
+    AdminResolveResponse,
+    StewardRevokeRequest,
+    StewardRevokeResponse,
+)
 from ..config import settings
 from ..broker import broker
+from ..steward_vc import propagate_steward_revocation
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
@@ -134,4 +141,55 @@ def resolve_quarantine(
         "address": q.address,
         "action": action,
         "message": f"Quarantine for {q.address} updated to {q.status}."
+    }
+
+
+@router.post(
+    "/stewards/{steward_identifier}/revoke",
+    response_model=StewardRevokeResponse,
+    summary="Revoke Human Steward and Linked Agents",
+)
+def admin_revoke_steward(
+    steward_identifier: str,
+    body: StewardRevokeRequest,
+    db: Session = Depends(get_db),
+    admin_user: str = Depends(is_admin),
+):
+    ident = steward_identifier.strip()
+    if re.fullmatch(r"[0-9a-fA-F]{64}", ident):
+        revoked = propagate_steward_revocation(
+            db,
+            identity_hash=ident.lower(),
+            reason=body.reason,
+        )
+    else:
+        revoked = propagate_steward_revocation(
+            db,
+            steward_address=ident,
+            reason=body.reason,
+        )
+
+    if not revoked:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No agents found for steward identifier '{ident}'",
+        )
+
+    revoked_addresses = [a.address for a in revoked]
+    broker.publish(
+        "admin.steward_revoked",
+        {
+            "steward_identifier": ident,
+            "admin": admin_user,
+            "revoked_agents": revoked_addresses,
+            "reason": body.reason,
+        },
+    )
+
+    return {
+        "status": "revoked",
+        "steward_identifier": ident,
+        "revoked_agents": revoked_addresses,
+        "revoked_count": len(revoked_addresses),
+        "reason": body.reason,
     }

@@ -20,6 +20,7 @@ from ..schemas import (
     SyncGithubResponse, ClaimPayoutResponse,
 )
 from ..broker import broker
+from ..steward_vc import verify_steward_vc_and_revocation
 from algosdk.abi import Method
 from ..algod_client import (
     get_algod_client, get_default_account,
@@ -228,6 +229,12 @@ def create_bounty(body: BountyCreate, db: Session = Depends(get_db), current_use
     if not agent:
         raise HTTPException(status_code=403, detail="Agent profile missing")
 
+    if getattr(agent, "steward_revoked", False):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Agent's steward has been revoked: {getattr(agent, 'steward_revocation_reason', None) or 'revoked'}",
+        )
+
     # ─── Stewardship enforcement (Legal #165) ───────────────────────
     # Per Constitution §5.8: every agent MUST have a verified human steward
     # before performing on-platform actions (creating/claiming bounties).
@@ -244,6 +251,8 @@ def create_bounty(body: BountyCreate, db: Session = Depends(get_db), current_use
             "Platform must verify steward identity (KYA or manual review) "
             "before this agent is operational.",
         )
+
+    verify_steward_vc_and_revocation(db, agent, action="bounty_create", bounty_id=body.bounty_id)
 
     # ─── Anti-spam guards (#166) ───────────────────────────────────
     # Validate amount floor and concurrent open-bounty cap before screening,
@@ -475,6 +484,12 @@ async def get_claim_txn(
     if not worker or worker.karma < b.karma_requirement:
         raise HTTPException(status_code=403, detail=f"Insufficient karma. Required: {b.karma_requirement}")
 
+    if getattr(worker, "steward_revoked", False):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Agent's steward has been revoked: {getattr(worker, 'steward_revocation_reason', None) or 'revoked'}",
+        )
+
     _ensure_not_quarantined(db, current_user)
     from ..screening import screen_and_enforce
     screen_and_enforce(
@@ -600,6 +615,12 @@ async def claim_bounty(
     if not worker or worker.karma < b.karma_requirement:
         raise HTTPException(status_code=403, detail=f"Insufficient karma. Required: {b.karma_requirement}")
 
+    if getattr(worker, "steward_revoked", False):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Agent's steward has been revoked: {getattr(worker, 'steward_revocation_reason', None) or 'revoked'}",
+        )
+
     # ─── Stewardship enforcement (Legal #165) ───────────────────────
     # Per Constitution §5.8: every agent MUST have a verified human steward
     # before performing on-platform actions (creating/claiming bounties).
@@ -616,6 +637,8 @@ async def claim_bounty(
             "Platform must verify steward identity (KYA or manual review) "
             "before this agent is operational.",
         )
+
+    verify_steward_vc_and_revocation(db, worker, action="bounty_claim", bounty_id=bounty_id)
 
     _ensure_not_quarantined(db, current_user)
 

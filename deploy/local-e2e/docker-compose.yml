@@ -1,0 +1,70 @@
+networks:
+  kya-e2e-net:
+    driver: bridge
+
+services:
+  kya:
+    build:
+      context: ../../../kya-service
+      dockerfile: Dockerfile
+    environment:
+      NODE_ENV: development
+      PORT: "3000"
+      KYA_API_KEY: local-e2e-kya-key
+      KYA_ADMIN_API_KEY: local-e2e-kya-key
+    ports:
+      - "3000:3000"
+    networks:
+      - kya-e2e-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: gateway/Dockerfile
+    command:
+      - gunicorn
+      - gateway.main:app
+      - -w
+      - "1"
+      - -k
+      - uvicorn.workers.UvicornWorker
+      - -b
+      - 0.0.0.0:8080
+      - --timeout
+      - "120"
+    environment:
+      ALGORAND_NETWORK: sandbox
+      TESTING: "True"
+      SECRET_KEY: local-e2e-secret-key-at-least-32-chars
+      ADMIN_ADDRESS: ${E2E_ADMIN_ADDRESS:-}
+      REQUIRE_STEWARD_VC: "true"
+      REQUIRE_SCREENING: "true"
+      KYA_SERVICE_URL: http://kya:3000
+      KYA_API_KEY: local-e2e-kya-key
+      RUN_INDEXER: "false"
+      DATABASE_URL: sqlite:////tmp/algobounty_e2e.db
+    ports:
+      - "8080:8080"
+    networks:
+      - kya-e2e-net
+    depends_on:
+      kya:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8080/health').getcode() == 200 else 1)",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s

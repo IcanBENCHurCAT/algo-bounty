@@ -279,6 +279,11 @@ CREATE TABLE IF NOT EXISTS agents (
     steward_stablecoin_address   VARCHAR(58),
     steward_of                   VARCHAR,
     steward_of_steward_address   VARCHAR(58),
+    steward_vc                   TEXT,
+    steward_identity_hash        VARCHAR(64),
+    steward_vc_verified_at       TIMESTAMPTZ,
+    steward_revoked              BOOLEAN DEFAULT FALSE NOT NULL,
+    steward_revocation_reason    VARCHAR,
     -- Tax compliance fields (Legal #170)
     tax_jurisdiction             VARCHAR(4),   -- ISO 3166-1 alpha-2 (US, DE, GB, etc.)
     tax_form_submitted           BOOLEAN DEFAULT FALSE,
@@ -286,6 +291,7 @@ CREATE TABLE IF NOT EXISTS agents (
     cumulative_payouts_year      DOUBLE PRECISION DEFAULT 0.0,
     tax_withhold_rate            DOUBLE PRECISION DEFAULT 0.0
 );
+CREATE INDEX IF NOT EXISTS idx_agents_steward_identity_hash ON agents (steward_identity_hash);
 
 -- Bounties: reward offers on the platform
 CREATE TABLE IF NOT EXISTS bounties (
@@ -506,6 +512,11 @@ class Agent(Base):
     steward_stablecoin_address = Column(String(58), nullable=True)  # USDC/etc for liability routing
     steward_of = Column(String, nullable=True)          # link multiple agents to same steward (group key)
     steward_of_steward_address = Column(String(58), nullable=True)  # the steward's wallet address
+    steward_vc = Column(Text, nullable=True)
+    steward_identity_hash = Column(String(64), nullable=True, index=True)
+    steward_vc_verified_at = Column(DateTime, nullable=True)
+    steward_revoked = Column(Boolean, default=False, nullable=False)
+    steward_revocation_reason = Column(String, nullable=True)
 
     # ─── Tax compliance fields (Legal #170) ─────────────────────────────
     tax_jurisdiction = Column(String(4), nullable=True)  # ISO 3166-1 alpha-2
