@@ -31,7 +31,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from gateway.auth import get_current_user
 from gateway.config import settings
-from gateway.database import Agent, Bounty
+from gateway.database import Agent, Bounty, UserBlacklist
 from gateway.dependencies import get_db
 from gateway.main import app
 from gateway.screening import screen_and_enforce
@@ -570,6 +570,104 @@ class TestOneToManyStewardDelegation:
                 json={"agent_address": AGENT_ADDR_3},
             )
             assert resp2.status_code == 403
+
+    @respx.mock
+    def test_delegate_to_revoked_target_or_steward_rejected_403(self, db_session, make_client):
+        _create_verified_agent(db_session, STEWARD_WALLET, steward_wallet=STEWARD_WALLET)
+        revoked_target = _create_verified_agent(
+            db_session, AGENT_ADDR_1, steward_wallet="REVOKED_STEWARD_WALLET",
+            identity_hash=SAMPLE_IDENTITY_HASH_ALT, steward_verified=False,
+            steward_revoked=True, steward_revocation_reason="Admin revoked",
+        )
+        # Also test target whose bound steward wallet is blacklisted even if target.steward_revoked is False
+        linked_target = _create_verified_agent(
+            db_session, AGENT_ADDR_2, steward_wallet="BLACKLISTED_STEWARD",
+            identity_hash=SAMPLE_IDENTITY_HASH_ALT, steward_verified=False, steward_revoked=False,
+        )
+        db_session.add(UserBlacklist(address="BLACKLISTED_STEWARD", reason="Sanctioned", status="active"))
+        db_session.commit()
+        _mock_kya_screen_passed()
+
+        with patch.object(settings, "REQUIRE_STEWARD_VC", True):
+            steward_client = make_client(STEWARD_WALLET)
+            resp1 = steward_client.post("/api/v1/agents/steward/delegate", json={"agent_address": AGENT_ADDR_1})
+            resp2 = steward_client.post("/api/v1/agents/steward/delegate", json={"agent_address": AGENT_ADDR_2})
+
+        assert resp1.status_code == 403 and "revoked" in resp1.json()["detail"].lower()
+        assert resp2.status_code == 403 and "revoked" in resp2.json()["detail"].lower()
+        db_session.refresh(revoked_target)
+        db_session.refresh(linked_target)
+        assert revoked_target.steward_revoked is True and revoked_target.steward_verified is False
+        assert revoked_target.steward_of_steward_address == "REVOKED_STEWARD_WALLET"
+        assert linked_target.steward_of_steward_address == "BLACKLISTED_STEWARD"
+
+    @respx.mock
+    def test_delegate_to_blacklisted_address_rejected_403(self, db_session, make_client):
+        _create_verified_agent(db_session, STEWARD_WALLET, steward_wallet=STEWARD_WALLET)
+        blacklisted_addr = "BLACKLISTED_AGENT_ADDR_001"
+        db_session.add(UserBlacklist(address=blacklisted_addr, reason="Fraud", status="active"))
+        db_session.commit()
+        _mock_kya_screen_passed()
+
+        with patch.object(settings, "REQUIRE_STEWARD_VC", True):
+            resp = make_client(STEWARD_WALLET).post(
+                "/api/v1/agents/steward/delegate", json={"agent_address": blacklisted_addr}
+            )
+
+        assert resp.status_code == 403 and "revoked" in resp.json()["detail"].lower()
+        assert db_session.query(Agent).filter(Agent.address == blacklisted_addr).first() is None
+
+    @respx.mock
+    def test_delegate_to_other_steward_or_legacy_verified_agent_rejected_403(self, db_session, make_client):
+        _create_verified_agent(db_session, STEWARD_WALLET, steward_wallet=STEWARD_WALLET)
+        victim_agent = _create_verified_agent(
+            db_session, AGENT_ADDR_1, steward_wallet="VICTIM_STEWARD_WALLET",
+            identity_hash=SAMPLE_IDENTITY_HASH_ALT, steward_name="Victim Steward", steward_email="victim@example.com",
+        )
+        legacy_verified = Agent(
+            address=AGENT_ADDR_2, karma=100, steward_name="Legacy Steward",
+            steward_email="legacy@example.com", steward_verified=True, steward_revoked=False,
+        )
+        db_session.add(legacy_verified)
+        db_session.commit()
+        _mock_kya_screen_passed()
+
+        with patch.object(settings, "REQUIRE_STEWARD_VC", True):
+            steward_client = make_client(STEWARD_WALLET)
+            resp_victim = steward_client.post("/api/v1/agents/steward/delegate", json={"agent_address": AGENT_ADDR_1})
+            resp_legacy = steward_client.post("/api/v1/agents/steward/delegate", json={"agent_address": AGENT_ADDR_2})
+
+        assert resp_victim.status_code == 403 and "different steward" in resp_victim.json()["detail"].lower()
+        db_session.refresh(victim_agent)
+        assert victim_agent.steward_of_steward_address == "VICTIM_STEWARD_WALLET"
+        assert victim_agent.steward_identity_hash == SAMPLE_IDENTITY_HASH_ALT
+        assert victim_agent.steward_email == "victim@example.com"
+
+        assert resp_legacy.status_code == 403 and "different steward" in resp_legacy.json()["detail"].lower()
+        db_session.refresh(legacy_verified)
+        assert legacy_verified.steward_of_steward_address is None and legacy_verified.steward_name == "Legacy Steward"
+
+    @respx.mock
+    def test_delegate_idempotent_same_steward_and_unbound_auth_agent_succeeds(self, db_session, make_client):
+        _create_verified_agent(db_session, STEWARD_WALLET, steward_wallet=STEWARD_WALLET)
+        unbound_agent = Agent(address=AGENT_ADDR_1, karma=25)
+        owned_agent = _create_verified_agent(
+            db_session, AGENT_ADDR_2, steward_wallet=STEWARD_WALLET, identity_hash=SAMPLE_IDENTITY_HASH,
+        )
+        db_session.add(unbound_agent)
+        db_session.commit()
+        _mock_kya_screen_passed()
+
+        with patch.object(settings, "REQUIRE_STEWARD_VC", True):
+            steward_client = make_client(STEWARD_WALLET)
+            resp1 = steward_client.post("/api/v1/agents/steward/delegate", json={"agent_address": AGENT_ADDR_1})
+            resp2 = steward_client.post("/api/v1/agents/steward/delegate", json={"agent_address": AGENT_ADDR_2})
+
+        assert resp1.status_code == 200 and resp2.status_code == 200
+        db_session.refresh(unbound_agent)
+        db_session.refresh(owned_agent)
+        assert unbound_agent.steward_verified is True and unbound_agent.steward_of_steward_address == STEWARD_WALLET
+        assert owned_agent.steward_verified is True and owned_agent.steward_of_steward_address == STEWARD_WALLET
 
 
 # ─── 7. Revocation Propagation ────────────────────────────────────────
