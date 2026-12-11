@@ -35,6 +35,10 @@ from .supabase_migration import Agent, UserBlacklist
 
 logger = logging.getLogger(__name__)
 
+
+class StewardVCConfigurationError(RuntimeError):
+    """Raised when Steward VC cryptographic verification is misconfigured (e.g. missing KYA_PUBLIC_KEY)."""
+
 _W3C_CREDENTIALS_V1_CONTEXT = "https://www.w3.org/2018/credentials/v1"
 _STEWARD_VC_CONTEXT = "https://kya.algobounty.org/contexts/steward/v1"
 _STEWARD_ISSUER_DID = "did:web:kya.algobounty.org"
@@ -217,6 +221,17 @@ def parse_and_validate_steward_vc(
             identity_hash_clean,
             subject.get("verifiedAt"),
             signature,
+        )
+    elif (
+        getattr(settings, "REQUIRE_STEWARD_VC", False)
+        and str(getattr(settings, "ALGORAND_NETWORK", "") or "").strip().lower() in ("testnet", "mainnet")
+    ):
+        logger.error(
+            "KYA_PUBLIC_KEY is not configured while REQUIRE_STEWARD_VC is enabled on %s; failing closed.",
+            getattr(settings, "ALGORAND_NETWORK", ""),
+        )
+        raise StewardVCConfigurationError(
+            "KYA_PUBLIC_KEY must be configured when REQUIRE_STEWARD_VC is enabled on testnet/mainnet"
         )
 
     return vc
@@ -619,6 +634,11 @@ def verify_steward_vc_and_revocation(
             expected_wallet=steward_addr,
             expected_identity_hash=identity_hash,
         )
+    except StewardVCConfigurationError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+        ) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=403,

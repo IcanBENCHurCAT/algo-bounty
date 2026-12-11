@@ -12,6 +12,7 @@ Covers:
 8. TestFailClosedAndSandboxBackwardCompat: KYA 500/ConnectError -> 503; legacy sandbox compat vs revoked 403
 """
 
+import base64
 import json
 import os
 from datetime import datetime, timezone
@@ -22,6 +23,8 @@ import pytest
 import respx
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
@@ -32,7 +35,11 @@ from gateway.database import Agent, Bounty
 from gateway.dependencies import get_db
 from gateway.main import app
 from gateway.screening import screen_and_enforce
-from gateway.steward_vc import build_w3c_steward_vc
+from gateway.steward_vc import (
+    StewardVCConfigurationError,
+    build_w3c_steward_vc,
+    parse_and_validate_steward_vc,
+)
 
 # ─── Helpers ──────────────────────────────────────────────────────────
 
@@ -733,3 +740,247 @@ class TestFailClosedAndSandboxBackwardCompat:
             revoked_client = make_client(AGENT_ADDR_2)
             blocked_resp = revoked_client.post("/api/v1/bounties", json=_bounty_payload())
             assert blocked_resp.status_code == 403
+
+
+# ─── 9. User-Supplied VC Self-Attestation Prevention & Fail-Closed Key (Issue #361) ─
+
+
+def _generate_ed25519_keypair_and_sign(
+    wallet_address: str,
+    identity_hash: str,
+    verified_at: str = "2026-12-08T12:00:00Z",
+) -> tuple[str, str]:
+    """Generate an Ed25519 keypair and return (public_key_pem, hex_signature)."""
+    private_key = Ed25519PrivateKey.generate()
+    public_pem = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+    message = f"{wallet_address}|{identity_hash}|{verified_at}"
+    payload_b64 = base64.urlsafe_b64encode(message.encode("utf-8")).rstrip(b"=").decode("ascii")
+    signing_input = f"eyJhbGciOiJFZERTQSJ9.{payload_b64}".encode("ascii")
+    sig_hex = private_key.sign(signing_input).hex()
+    return public_pem, sig_hex
+
+
+class TestUserSuppliedVCAndFailClosedKey:
+    """Tests for Issue #361: block unverified user-supplied VCs & missing KYA_PUBLIC_KEY."""
+
+    @respx.mock
+    def test_forged_user_supplied_vc_rejected_when_kya_unverified(self, db_session, make_client):
+        agent = Agent(
+            address=AGENT_ADDR_1,
+            karma=100,
+            steward_name="Forger",
+            steward_email="forger@example.com",
+            steward_of_steward_address=STEWARD_WALLET,
+            steward_verified=False,
+        )
+        db_session.add(agent)
+        db_session.commit()
+
+        base = settings.KYA_SERVICE_URL.rstrip("/")
+        respx.get(f"{base}/api/v1/verify/wallet/{STEWARD_WALLET}").respond(
+            status_code=200,
+            json={"walletAddress": STEWARD_WALLET, "isVerified": False, "claim": None},
+        )
+
+        forged_vc = _make_vc(steward_wallet=STEWARD_WALLET, identity_hash=SAMPLE_IDENTITY_HASH)
+        with patch.object(settings, "REQUIRE_STEWARD_VC", True):
+            client = make_client(AGENT_ADDR_1)
+            resp = client.post(
+                "/api/v1/agents/me/steward/verify",
+                json={"steward_vc": json.dumps(forged_vc), "steward_wallet_address": STEWARD_WALLET},
+            )
+
+        assert resp.status_code == 403
+        db_session.refresh(agent)
+        assert agent.steward_verified is False
+        assert agent.steward_vc is None
+
+    @respx.mock
+    def test_user_supplied_vc_rejected_when_kya_verified_without_claim(self, db_session, make_client):
+        agent = Agent(
+            address=AGENT_ADDR_1,
+            karma=100,
+            steward_name="NoClaim",
+            steward_email="noclaim@example.com",
+            steward_of_steward_address=STEWARD_WALLET,
+            steward_verified=False,
+        )
+        db_session.add(agent)
+        db_session.commit()
+
+        base = settings.KYA_SERVICE_URL.rstrip("/")
+        respx.get(f"{base}/api/v1/verify/wallet/{STEWARD_WALLET}").respond(
+            status_code=200,
+            json={"walletAddress": STEWARD_WALLET, "isVerified": True, "claims": []},
+        )
+
+        vc = _make_vc(steward_wallet=STEWARD_WALLET, identity_hash=SAMPLE_IDENTITY_HASH)
+        with patch.object(settings, "REQUIRE_STEWARD_VC", True):
+            client = make_client(AGENT_ADDR_1)
+            resp = client.post(
+                "/api/v1/agents/me/steward/verify",
+                json={"steward_vc": json.dumps(vc), "steward_wallet_address": STEWARD_WALLET},
+            )
+
+        assert resp.status_code == 403
+        db_session.refresh(agent)
+        assert agent.steward_verified is False
+        assert agent.steward_vc is None
+
+    @respx.mock
+    def test_user_supplied_vc_accepted_when_kya_verified_and_hash_matches(self, db_session, make_client):
+        agent = Agent(
+            address=AGENT_ADDR_1,
+            karma=100,
+            steward_name="Steward Alice",
+            steward_email="alice@example.com",
+            steward_of_steward_address=STEWARD_WALLET,
+            steward_verified=False,
+        )
+        db_session.add(agent)
+        db_session.commit()
+
+        base = settings.KYA_SERVICE_URL.rstrip("/")
+        respx.get(f"{base}/api/v1/verify/wallet/{STEWARD_WALLET}").respond(
+            status_code=200,
+            json={
+                "walletAddress": STEWARD_WALLET,
+                "isVerified": True,
+                "claims": [_make_claim(identity_hash=SAMPLE_IDENTITY_HASH)],
+            },
+        )
+        _mock_kya_screen_passed()
+
+        vc = _make_vc(steward_wallet=STEWARD_WALLET, identity_hash=SAMPLE_IDENTITY_HASH)
+        with patch.object(settings, "REQUIRE_STEWARD_VC", True):
+            client = make_client(AGENT_ADDR_1)
+            resp = client.post(
+                "/api/v1/agents/me/steward/verify",
+                json={"steward_vc": json.dumps(vc), "steward_wallet_address": STEWARD_WALLET},
+            )
+
+        assert resp.status_code == 200
+        assert resp.json()["steward_verified"] is True
+        db_session.refresh(agent)
+        assert agent.steward_verified is True
+        assert agent.steward_identity_hash == SAMPLE_IDENTITY_HASH
+
+    @respx.mock
+    def test_user_supplied_vc_rejected_when_hash_mismatches_kya(self, db_session, make_client):
+        agent = Agent(
+            address=AGENT_ADDR_1,
+            karma=100,
+            steward_name="Steward Alice",
+            steward_email="alice@example.com",
+            steward_of_steward_address=STEWARD_WALLET,
+            steward_verified=False,
+        )
+        db_session.add(agent)
+        db_session.commit()
+
+        base = settings.KYA_SERVICE_URL.rstrip("/")
+        respx.get(f"{base}/api/v1/verify/wallet/{STEWARD_WALLET}").respond(
+            status_code=200,
+            json={
+                "walletAddress": STEWARD_WALLET,
+                "isVerified": True,
+                "claims": [_make_claim(identity_hash=SAMPLE_IDENTITY_HASH)],
+            },
+        )
+
+        mismatched_vc = _make_vc(steward_wallet=STEWARD_WALLET, identity_hash=SAMPLE_IDENTITY_HASH_ALT)
+        with patch.object(settings, "REQUIRE_STEWARD_VC", True):
+            client = make_client(AGENT_ADDR_1)
+            resp = client.post(
+                "/api/v1/agents/me/steward/verify",
+                json={"steward_vc": json.dumps(mismatched_vc), "steward_wallet_address": STEWARD_WALLET},
+            )
+
+        assert resp.status_code == 403
+        db_session.refresh(agent)
+        assert agent.steward_verified is False
+
+    @pytest.mark.parametrize("network", ["testnet", "mainnet"])
+    def test_missing_kya_public_key_fails_closed_on_non_sandbox(self, db_session, make_client, network):
+        agent = _create_verified_agent(db_session, AGENT_ADDR_1, steward_wallet=STEWARD_WALLET)
+        vc = _make_vc(steward_wallet=STEWARD_WALLET, identity_hash=SAMPLE_IDENTITY_HASH)
+
+        with (
+            patch.dict(os.environ, {"ALGORAND_NETWORK": network, "KYA_PUBLIC_KEY": ""}),
+            patch.object(settings, "REQUIRE_STEWARD_VC", True),
+        ):
+            with pytest.raises(StewardVCConfigurationError, match="KYA_PUBLIC_KEY"):
+                parse_and_validate_steward_vc(vc, expected_wallet=STEWARD_WALLET)
+
+            client = make_client(AGENT_ADDR_1)
+            verify_resp = client.post(
+                "/api/v1/agents/me/steward/verify",
+                json={"steward_vc": json.dumps(vc), "steward_wallet_address": STEWARD_WALLET},
+            )
+            assert verify_resp.status_code == 503
+
+            bounty_resp = client.post("/api/v1/bounties", json=_bounty_payload(10_000_000))
+            assert bounty_resp.status_code == 503
+
+        db_session.refresh(agent)
+        assert agent.steward_verified is True  # unchanged
+
+    @respx.mock
+    def test_ed25519_signed_vc_accepted_and_tampered_rejected_on_testnet(self, db_session, make_client):
+        agent = Agent(
+            address=AGENT_ADDR_1,
+            karma=100,
+            steward_name="Signed Steward",
+            steward_email="signed@example.com",
+            steward_of_steward_address=STEWARD_WALLET,
+            steward_verified=False,
+        )
+        db_session.add(agent)
+        db_session.commit()
+
+        public_pem, valid_sig = _generate_ed25519_keypair_and_sign(
+            STEWARD_WALLET, SAMPLE_IDENTITY_HASH, "2026-12-08T12:00:00Z"
+        )
+        base = settings.KYA_SERVICE_URL.rstrip("/")
+        respx.get(f"{base}/api/v1/verify/wallet/{STEWARD_WALLET}").respond(
+            status_code=200,
+            json={
+                "walletAddress": STEWARD_WALLET,
+                "isVerified": True,
+                "claims": [_make_claim(identity_hash=SAMPLE_IDENTITY_HASH, signature=valid_sig)],
+            },
+        )
+        _mock_kya_screen_passed()
+
+        tampered_vc = _make_vc(
+            steward_wallet=STEWARD_WALLET,
+            identity_hash=SAMPLE_IDENTITY_HASH,
+            signature="00" * 64,
+        )
+        valid_vc = _make_vc(
+            steward_wallet=STEWARD_WALLET,
+            identity_hash=SAMPLE_IDENTITY_HASH,
+            signature=valid_sig,
+        )
+
+        with (
+            patch.dict(os.environ, {"ALGORAND_NETWORK": "testnet", "KYA_PUBLIC_KEY": public_pem}),
+            patch.object(settings, "REQUIRE_STEWARD_VC", True),
+        ):
+            client = make_client(AGENT_ADDR_1)
+
+            bad_resp = client.post(
+                "/api/v1/agents/me/steward/verify",
+                json={"steward_vc": json.dumps(tampered_vc), "steward_wallet_address": STEWARD_WALLET},
+            )
+            assert bad_resp.status_code == 403
+
+            ok_resp = client.post(
+                "/api/v1/agents/me/steward/verify",
+                json={"steward_vc": json.dumps(valid_vc), "steward_wallet_address": STEWARD_WALLET},
+            )
+            assert ok_resp.status_code == 200
+            assert ok_resp.json()["steward_verified"] is True

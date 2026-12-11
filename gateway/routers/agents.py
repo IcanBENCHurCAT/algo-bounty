@@ -15,6 +15,7 @@ from ..auth import get_current_user
 from ..dependencies import get_db
 from ..screening import SCREENING_STATUS_BLOCKED
 from ..steward_vc import (
+    StewardVCConfigurationError,
     build_w3c_steward_vc,
     complete_kya_email_verification,
     fetch_kya_wallet_verification,
@@ -236,6 +237,16 @@ def initiate_steward_verification(
     }
 
 
+def _validate_steward_vc_http(raw_vc: str | dict, steward_wallet: str) -> dict:
+    """Validate a Steward VC and translate validation or config errors into HTTP exceptions."""
+    try:
+        return parse_and_validate_steward_vc(raw_vc, expected_wallet=steward_wallet)
+    except StewardVCConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=f"Invalid steward Verifiable Credential: {exc}") from exc
+
+
 @router.post(
     "/me/steward/verify",
     response_model=StewardVerifyResponse,
@@ -263,28 +274,39 @@ def verify_steward(
         claim = res.get("claim")
         if not isinstance(claim, dict):
             raise HTTPException(status_code=403, detail="KYA did not return a valid verification claim")
-        vc_dict = build_w3c_steward_vc(claim, steward_wallet, steward_name=agent.steward_name)
+        vc_dict = _validate_steward_vc_http(
+            build_w3c_steward_vc(claim, steward_wallet, steward_name=agent.steward_name),
+            steward_wallet,
+        )
     elif body.steward_vc:
-        try:
-            vc_dict = parse_and_validate_steward_vc(body.steward_vc, expected_wallet=steward_wallet)
-        except ValueError as exc:
-            raise HTTPException(status_code=403, detail=f"Invalid steward Verifiable Credential: {exc}") from exc
+        vc_dict = _validate_steward_vc_http(body.steward_vc, steward_wallet)
 
         lookup = fetch_kya_wallet_verification(steward_wallet)
         lookup_claim = lookup.get("claim")
-        if lookup.get("isVerified") and isinstance(lookup_claim, dict) and lookup_claim.get("identityHash"):
-            expected_hash = str(lookup_claim["identityHash"]).strip().lower()
-            vc_hash = str(vc_dict["credentialSubject"]["identityHash"]).strip().lower()
-            if expected_hash != vc_hash:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Steward VC identityHash does not match KYA wallet verification",
-                )
+        if (
+            not lookup.get("isVerified")
+            or not isinstance(lookup_claim, dict)
+            or not str(lookup_claim.get("identityHash") or "").strip()
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Steward wallet is not verified in KYA",
+            )
+        expected_hash = str(lookup_claim["identityHash"]).strip().lower()
+        vc_hash = str(vc_dict["credentialSubject"]["identityHash"]).strip().lower()
+        if expected_hash != vc_hash:
+            raise HTTPException(
+                status_code=403,
+                detail="Steward VC identityHash does not match KYA wallet verification",
+            )
     else:
         lookup = fetch_kya_wallet_verification(steward_wallet)
         if not lookup.get("isVerified") or not lookup.get("claim"):
             raise HTTPException(status_code=403, detail="Steward wallet is not verified in KYA")
-        vc_dict = build_w3c_steward_vc(lookup["claim"], steward_wallet, steward_name=agent.steward_name)
+        vc_dict = _validate_steward_vc_http(
+            build_w3c_steward_vc(lookup["claim"], steward_wallet, steward_name=agent.steward_name),
+            steward_wallet,
+        )
 
     identity_hash = vc_dict["credentialSubject"]["identityHash"].lower()
     rev_reason = is_steward_revoked_in_db(
