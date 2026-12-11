@@ -6,6 +6,7 @@ import base64
 from datetime import datetime, timezone, timedelta
 from gateway.anti_ghosting import HIGH_VALUE_THRESHOLD_MICROALGO
 from gateway.database import SessionLocal, Bounty, Agent, Evaluator, DisputeEvaluator
+from gateway.karma_anti_sybil import award_bounty_completion_karma
 from gateway.indexer import (
     poll_bounty_events, fetch_app_logs, read_box_value, sync_bounty_from_chain,
     read_box_uint64, read_box_address
@@ -192,11 +193,16 @@ async def indexer_worker():
                                     if bounty.status != "closed":
                                         bounty.status = "closed"
                                         bounty.payout_type = "PAYOUT"
-                                        # Karma: +3 worker, -2 ghosting creator
-                                        worker = agents_by_address.get(bounty.worker)
-                                        if worker: worker.karma += 3
-                                        creator = agents_by_address.get(bounty.creator)
-                                        if creator: creator.karma -= 2
+                                        # Karma: +3 worker (subject to anti-sybil cap), -2 ghosting creator
+                                        award_bounty_completion_karma(
+                                            db,
+                                            bounty,
+                                            worker_delta=3,
+                                            creator_delta=-2,
+                                            increment_completed=False,
+                                            worker_agent=agents_by_address.get(bounty.worker),
+                                            creator_agent=agents_by_address.get(bounty.creator),
+                                        )
                                         if (bounty.amount or 0) >= HIGH_VALUE_THRESHOLD_MICROALGO:
                                             logger.warning(
                                                 "high_value_hitm_auto_release bounty_id=%s app_id=%s amount_microalgo=%s creator=%s worker=%s",

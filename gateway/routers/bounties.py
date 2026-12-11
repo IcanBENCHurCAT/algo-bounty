@@ -8,6 +8,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..database import Bounty, Agent, GitHubPR, Notification, AccountQuarantine, SyncRecord
+from ..karma_anti_sybil import award_bounty_completion_karma
 from ..anti_ghosting import assess_creator_inactivity
 from ..auth import get_current_user
 from ..config import settings
@@ -908,15 +909,14 @@ async def approve_work(
         _apply_worker_screening(b, worker_screening)
     db.commit()
 
-    # Adjust karma (v2 rules: +10 to worker, +5 to creator)
-    worker = db.query(Agent).filter(Agent.address == b.worker).first()
-    if worker:
-        worker.karma += 10
-        worker.completed_bounties += 1
-
-    creator = db.query(Agent).filter(Agent.address == b.creator).first()
-    if creator:
-        creator.karma += 5
+    # Adjust karma (v2 rules: +10 to worker, +5 to creator; subject to anti-sybil cap)
+    award_bounty_completion_karma(
+        db,
+        b,
+        worker_delta=10,
+        creator_delta=5,
+        increment_completed=True,
+    )
     db.commit()
 
     broker.publish("bounty.approved", {
@@ -1256,12 +1256,15 @@ def claim_payout_endpoint(
     bounty.worker = current_user
     db.commit()
 
-    # Reward worker karma
-    worker_agent = db.query(Agent).filter(Agent.address == current_user).first()
-    if worker_agent:
-        worker_agent.karma += 5
-        worker_agent.completed_bounties += 1
-        db.commit()
+    # Reward worker karma (subject to anti-sybil cap)
+    award_bounty_completion_karma(
+        db,
+        bounty,
+        worker_delta=5,
+        creator_delta=0,
+        increment_completed=True,
+    )
+    db.commit()
 
     return {
         "status": "payout_complete",

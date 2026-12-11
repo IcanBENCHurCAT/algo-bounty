@@ -16,6 +16,7 @@ from ..schemas import (
 )
 from ..config import settings
 from ..broker import broker
+from ..karma_anti_sybil import award_bounty_completion_karma
 from ..steward_vc import propagate_steward_revocation
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
@@ -51,10 +52,13 @@ def admin_resolve_dispute(
     bounty.status = "closed"
     if res_val == "worker_win":
         bounty.payout_type = "PAYOUT"
-        worker_agent = db.query(Agent).filter(Agent.address == bounty.worker).first() if bounty.worker else None
-        if worker_agent:
-            worker_agent.karma += 5
-            worker_agent.completed_bounties += 1
+        award_bounty_completion_karma(
+            db,
+            bounty,
+            worker_delta=5,
+            creator_delta=0,
+            increment_completed=True,
+        )
     elif res_val == "creator_win":
         bounty.payout_type = "REFUND"
     else:

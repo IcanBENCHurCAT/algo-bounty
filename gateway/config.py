@@ -199,6 +199,32 @@ class Config:
         """Minimum karma required to bypass concurrent open-bounty caps."""
         return self._get_non_negative_int_env("ANTI_SPAM_HIGH_KARMA_EXEMPT_THRESHOLD", 50)
 
+    @property
+    def MAX_KARMA_AWARDS_PER_COUNTERPARTY_PAIR(self) -> int:
+        """Max paid bounty completions per counterparty pair before completion karma is capped (0 in sandbox, 3 on testnet/mainnet)."""
+        default = 0 if self.ALGORAND_NETWORK == "sandbox" else 3
+        return self._get_non_negative_int_env("MAX_KARMA_AWARDS_PER_COUNTERPARTY_PAIR", default)
+
+    _block_self_or_same_steward_karma: Optional[bool] = None
+
+    @property
+    def BLOCK_SELF_OR_SAME_STEWARD_KARMA(self) -> bool:
+        """Suppress completion karma when creator and worker share a wallet or verified steward."""
+        if self._block_self_or_same_steward_karma is not None:
+            return self._block_self_or_same_steward_karma
+        raw = os.environ.get("BLOCK_SELF_OR_SAME_STEWARD_KARMA")
+        if raw is None:
+            return self.ALGORAND_NETWORK != "sandbox"
+        return raw.strip().lower() in ("true", "1", "yes")
+
+    @BLOCK_SELF_OR_SAME_STEWARD_KARMA.setter
+    def BLOCK_SELF_OR_SAME_STEWARD_KARMA(self, val: bool):
+        self._block_self_or_same_steward_karma = bool(val)
+
+    @BLOCK_SELF_OR_SAME_STEWARD_KARMA.deleter
+    def BLOCK_SELF_OR_SAME_STEWARD_KARMA(self):
+        self._block_self_or_same_steward_karma = None
+
 REQUIRE_SCREENING: bool = False
 REQUIRE_STEWARD_VC: bool = False
 
