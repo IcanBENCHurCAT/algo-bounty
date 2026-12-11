@@ -44,6 +44,19 @@ def test_oci_deploy_workflow_structure():
     assert "DEPLOY_USER" in raw
     assert "OCI_BOUNTY_VM_HOST" not in raw
     assert "OCI_VM_SSH_KEY" not in raw
+    assert "::warning::SSH deployment skipped" in raw
+    assert "::notice::Skipping SSH deploy" not in raw
+
+
+def test_oci_env_example_documents_testnet_defaults():
+    assert ENV_EXAMPLE_PATH.is_file(), f"Missing {ENV_EXAMPLE_PATH}"
+    env_example = ENV_EXAMPLE_PATH.read_text(encoding="utf-8")
+
+    assert "ALGORAND_NETWORK=testnet" in env_example
+    assert "gateway/deploy_escrow.py" in env_example
+    assert "ESCROW_TEMPLATE_APP_ID=" in env_example
+    assert "REQUIRE_STEWARD_VC=true" in env_example
+    assert "KYA_PUBLIC_KEY=" in env_example
 
 
 def test_oci_compose_limits_and_internal_kya_wiring():

@@ -142,7 +142,11 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
-            echo "::notice::Skipping SSH deploy because DEPLOY_HOST or DEPLOY_SSH_KEY is not configured."
+            if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+              echo "::warning::SSH deployment skipped on push to main: DEPLOY_HOST and/or DEPLOY_SSH_KEY repository secrets are not configured. Container images were still published to GHCR."
+            else
+              echo "::warning::SSH deployment skipped: DEPLOY_HOST and/or DEPLOY_SSH_KEY repository secrets are not configured."
+            fi
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
