@@ -398,7 +398,51 @@ def delegate_steward_to_agent(
         raise HTTPException(status_code=400, detail="agent_address is required")
 
     target = db.query(Agent).filter(Agent.address == target_addr).first()
-    if not target:
+    if target is not None and getattr(target, "steward_revoked", False):
+        rev_reason = getattr(target, "steward_revocation_reason", None) or "revoked"
+        raise HTTPException(
+            status_code=403,
+            detail=f"Target agent or steward has been revoked: {rev_reason}",
+        )
+
+    target_hash = (getattr(target, "steward_identity_hash", None) or "").strip().lower() if target else ""
+    target_steward = (getattr(target, "steward_of_steward_address", None) or "").strip() if target else ""
+
+    rev_reason = is_steward_revoked_in_db(
+        db,
+        steward_address=target_addr,
+        identity_hash=target_hash or None,
+    )
+    if not rev_reason and target_steward:
+        rev_reason = is_steward_revoked_in_db(db, steward_address=target_steward)
+    if rev_reason:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Target agent or steward has been revoked: {rev_reason}",
+        )
+
+    if target is not None:
+        caller_hash = (caller.steward_identity_hash or "").strip().lower()
+        target_vc = (getattr(target, "steward_vc", None) or "").strip()
+        is_unbound = (
+            not target.steward_verified
+            and not target_steward
+            and not target_hash
+            and not target_vc
+        )
+        is_self = target.address == current_user or target.address == caller_steward_wallet
+        same_steward_by_hash = bool(caller_hash and target_hash and target_hash == caller_hash)
+        same_steward_by_wallet = bool(
+            target_steward
+            and target_steward == caller_steward_wallet
+            and (not caller_hash or not target_hash or target_hash == caller_hash)
+        )
+        if not (is_unbound or is_self or same_steward_by_hash or same_steward_by_wallet):
+            raise HTTPException(
+                status_code=403,
+                detail="Target agent is already bound to a different steward",
+            )
+    else:
         target = Agent(address=target_addr, karma=25)
         db.add(target)
 
