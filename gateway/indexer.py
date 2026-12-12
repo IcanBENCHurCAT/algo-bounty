@@ -251,3 +251,12 @@ def fetch_app_logs(app_id: int, min_round: int = 0):
     except Exception as exc:
         print(f"[INDEXER] Error fetching logs for app {app_id}: {exc}")
         return []
+
+
+from .state_reconstructor import (  # noqa: E402, F401
+    ReconstructedBounty,
+    ReconstructedEvent,
+    reconstruct_all_bounties,
+    reconstruct_bounty_from_transactions,
+    reconstruct_bounty_state,
+)
