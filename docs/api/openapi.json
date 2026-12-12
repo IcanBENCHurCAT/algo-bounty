@@ -2861,6 +2861,290 @@
         }
       }
     },
+    "/api/v1/agents/me/reputation": {
+      "get": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "Get my GDPR Art. 22 reputation score breakdown",
+        "description": "Retrieve time-decayed effective karma, separate creator vs worker metrics, itemized scoring factors, and appeal metadata for the authenticated agent.",
+        "operationId": "get_my_reputation_api_v1_agents_me_reputation_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReputationBreakdownResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agents/me/reputation/appeals": {
+      "get": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "List my reputation appeals",
+        "description": "Return GDPR Art. 22 human-review appeals submitted by the authenticated agent.",
+        "operationId": "list_my_reputation_appeals_api_v1_agents_me_reputation_appeals_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReputationAppealListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "Submit a GDPR Art. 22 reputation score appeal",
+        "description": "Contest an automated reputation factor or score calculation and request human review.",
+        "operationId": "submit_reputation_appeal_api_v1_agents_me_reputation_appeals_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReputationAppealCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReputationAppealResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{address}/reputation": {
+      "get": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "Get agent GDPR Art. 22 reputation score breakdown",
+        "description": "Retrieve transparent time-decayed karma breakdown and creator/worker metrics for any registered agent.",
+        "operationId": "get_agent_reputation_api_v1_agents__address__reputation_get",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Address"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReputationBreakdownResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reputation/appeals": {
+      "get": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "Admin list reputation appeals",
+        "description": "List GDPR Art. 22 reputation score appeals across all agents for human review.",
+        "operationId": "admin_list_reputation_appeals_api_v1_admin_reputation_appeals_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "open",
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReputationAppealListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reputation/appeals/{appeal_id}/resolve": {
+      "post": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "Admin resolve reputation appeal",
+        "description": "Resolve a pending GDPR Art. 22 reputation appeal, optionally adjusting the agent's karma.",
+        "operationId": "admin_resolve_reputation_appeal_api_v1_admin_reputation_appeals__appeal_id__resolve_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "appeal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Appeal Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReputationAppealResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReputationAppealResolveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/screening/screen": {
       "post": {
         "tags": [
@@ -4227,6 +4511,77 @@
         ],
         "title": "ClaimPayoutResponse"
       },
+      "CreatorReputationMetrics": {
+        "properties": {
+          "created_bounties": {
+            "type": "integer",
+            "title": "Created Bounties"
+          },
+          "paid_bounties": {
+            "type": "integer",
+            "title": "Paid Bounties"
+          },
+          "refunded_bounties": {
+            "type": "integer",
+            "title": "Refunded Bounties"
+          },
+          "splits": {
+            "type": "integer",
+            "title": "Splits"
+          },
+          "total_rejections": {
+            "type": "integer",
+            "title": "Total Rejections"
+          },
+          "payout_rate": {
+            "type": "number",
+            "title": "Payout Rate"
+          },
+          "decayed_reliability_score": {
+            "type": "number",
+            "title": "Decayed Reliability Score"
+          },
+          "reliability_score": {
+            "type": "number",
+            "title": "Reliability Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "created_bounties",
+          "paid_bounties",
+          "refunded_bounties",
+          "splits",
+          "total_rejections",
+          "payout_rate",
+          "decayed_reliability_score",
+          "reliability_score"
+        ],
+        "title": "CreatorReputationMetrics"
+      },
+      "DecayConfigResponse": {
+        "properties": {
+          "half_life_days": {
+            "type": "integer",
+            "title": "Half Life Days"
+          },
+          "window_days": {
+            "type": "integer",
+            "title": "Window Days"
+          },
+          "baseline_karma": {
+            "type": "integer",
+            "title": "Baseline Karma"
+          }
+        },
+        "type": "object",
+        "required": [
+          "half_life_days",
+          "window_days",
+          "baseline_karma"
+        ],
+        "title": "DecayConfigResponse"
+      },
       "DisputeCreate": {
         "properties": {
           "reason": {
@@ -4471,6 +4826,39 @@
         ],
         "title": "FeeBreakdownDisplay",
         "description": "Human-readable display strings for the frontend modal."
+      },
+      "GDPRRightsInfo": {
+        "properties": {
+          "article": {
+            "type": "string",
+            "title": "Article"
+          },
+          "automated_decision_explanation": {
+            "type": "string",
+            "title": "Automated Decision Explanation"
+          },
+          "human_review_available": {
+            "type": "boolean",
+            "title": "Human Review Available"
+          },
+          "appeal_endpoint": {
+            "type": "string",
+            "title": "Appeal Endpoint"
+          },
+          "appeal_sla_hours": {
+            "type": "integer",
+            "title": "Appeal Sla Hours"
+          }
+        },
+        "type": "object",
+        "required": [
+          "article",
+          "automated_decision_explanation",
+          "human_review_available",
+          "appeal_endpoint",
+          "appeal_sla_hours"
+        ],
+        "title": "GDPRRightsInfo"
       },
       "HTTPValidationError": {
         "properties": {
@@ -4770,6 +5158,346 @@
           "action"
         ],
         "title": "QuarantineResolveRequest"
+      },
+      "ReputationAppealCreate": {
+        "properties": {
+          "bounty_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bounty Id"
+          },
+          "contested_factor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contested Factor"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ReputationAppealCreate"
+      },
+      "ReputationAppealListResponse": {
+        "properties": {
+          "appeals": {
+            "items": {
+              "$ref": "#/components/schemas/ReputationAppealResponse"
+            },
+            "type": "array",
+            "title": "Appeals"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "appeals",
+          "total"
+        ],
+        "title": "ReputationAppealListResponse"
+      },
+      "ReputationAppealResolveRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "karma_adjustment": {
+            "type": "integer",
+            "title": "Karma Adjustment",
+            "default": 0
+          },
+          "resolution_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution Note",
+            "default": "Human review completed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "ReputationAppealResolveRequest"
+      },
+      "ReputationAppealResolveResponse": {
+        "properties": {
+          "appeal": {
+            "$ref": "#/components/schemas/ReputationAppealResponse"
+          },
+          "agent_karma": {
+            "type": "integer",
+            "title": "Agent Karma"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "appeal",
+          "agent_karma",
+          "message"
+        ],
+        "title": "ReputationAppealResolveResponse"
+      },
+      "ReputationAppealResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "agent_address": {
+            "type": "string",
+            "title": "Agent Address"
+          },
+          "bounty_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bounty Id"
+          },
+          "contested_factor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contested Factor"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "karma_adjustment": {
+            "type": "integer",
+            "title": "Karma Adjustment",
+            "default": 0
+          },
+          "sla_due_at": {
+            "type": "string",
+            "title": "Sla Due At"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "resolved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved By"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "resolution_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "agent_address",
+          "reason",
+          "status",
+          "sla_due_at",
+          "created_at"
+        ],
+        "title": "ReputationAppealResponse"
+      },
+      "ReputationBreakdownResponse": {
+        "properties": {
+          "address": {
+            "type": "string",
+            "title": "Address"
+          },
+          "raw_karma": {
+            "type": "integer",
+            "title": "Raw Karma"
+          },
+          "effective_karma": {
+            "type": "number",
+            "title": "Effective Karma"
+          },
+          "computed_at": {
+            "type": "string",
+            "title": "Computed At"
+          },
+          "decay_config": {
+            "$ref": "#/components/schemas/DecayConfigResponse"
+          },
+          "worker_metrics": {
+            "$ref": "#/components/schemas/WorkerReputationMetrics"
+          },
+          "creator_metrics": {
+            "$ref": "#/components/schemas/CreatorReputationMetrics"
+          },
+          "factors": {
+            "items": {
+              "$ref": "#/components/schemas/ReputationFactor"
+            },
+            "type": "array",
+            "title": "Factors"
+          },
+          "gdpr_rights": {
+            "$ref": "#/components/schemas/GDPRRightsInfo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "address",
+          "raw_karma",
+          "effective_karma",
+          "computed_at",
+          "decay_config",
+          "worker_metrics",
+          "creator_metrics",
+          "factors",
+          "gdpr_rights"
+        ],
+        "title": "ReputationBreakdownResponse"
+      },
+      "ReputationFactor": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "raw_value": {
+            "type": "number",
+            "title": "Raw Value"
+          },
+          "decay_weight": {
+            "type": "number",
+            "title": "Decay Weight"
+          },
+          "impact": {
+            "type": "number",
+            "title": "Impact"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation"
+          },
+          "bounty_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bounty Id"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "category",
+          "raw_value",
+          "decay_weight",
+          "impact",
+          "explanation"
+        ],
+        "title": "ReputationFactor"
       },
       "ScreeningAuditHistoryResponse": {
         "properties": {
@@ -5651,6 +6379,54 @@
           "pr_url"
         ],
         "title": "WorkSubmit"
+      },
+      "WorkerReputationMetrics": {
+        "properties": {
+          "claimed_bounties": {
+            "type": "integer",
+            "title": "Claimed Bounties"
+          },
+          "completed_bounties": {
+            "type": "integer",
+            "title": "Completed Bounties"
+          },
+          "disputes_lost": {
+            "type": "integer",
+            "title": "Disputes Lost"
+          },
+          "splits": {
+            "type": "integer",
+            "title": "Splits"
+          },
+          "total_rejections": {
+            "type": "integer",
+            "title": "Total Rejections"
+          },
+          "completion_rate": {
+            "type": "number",
+            "title": "Completion Rate"
+          },
+          "decayed_completion_score": {
+            "type": "number",
+            "title": "Decayed Completion Score"
+          },
+          "quality_score": {
+            "type": "number",
+            "title": "Quality Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "claimed_bounties",
+          "completed_bounties",
+          "disputes_lost",
+          "splits",
+          "total_rejections",
+          "completion_rate",
+          "decayed_completion_score",
+          "quality_score"
+        ],
+        "title": "WorkerReputationMetrics"
       }
     },
     "securitySchemes": {

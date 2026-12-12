@@ -225,6 +225,26 @@ class Config:
     def BLOCK_SELF_OR_SAME_STEWARD_KARMA(self):
         self._block_self_or_same_steward_karma = None
 
+    @property
+    def KARMA_DECAY_HALF_LIFE_DAYS(self) -> int:
+        """Half-life in days for time-based karma decay (default 90 days; 0 disables decay)."""
+        return self._get_non_negative_int_env("KARMA_DECAY_HALF_LIFE_DAYS", 90)
+
+    @property
+    def KARMA_DECAY_WINDOW_DAYS(self) -> int:
+        """Rolling lookback window in days for time-based karma scoring (default 365 days; 0 = unbounded)."""
+        return self._get_non_negative_int_env("KARMA_DECAY_WINDOW_DAYS", 365)
+
+    @property
+    def KARMA_DECAY_BASELINE(self) -> int:
+        """Baseline karma preserved independent of historical activity decay (default 25)."""
+        return self._get_non_negative_int_env("KARMA_DECAY_BASELINE", 25)
+
+    @property
+    def REPUTATION_APPEAL_SLA_HOURS(self) -> int:
+        """Target human-review SLA in hours for GDPR Art. 22 reputation appeals (default 72h)."""
+        return self._get_non_negative_int_env("REPUTATION_APPEAL_SLA_HOURS", 72)
+
 REQUIRE_SCREENING: bool = False
 REQUIRE_STEWARD_VC: bool = False
 

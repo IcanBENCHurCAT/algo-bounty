@@ -57,6 +57,8 @@ def clean_db():
             db.execute(Base.metadata.tables['account_quarantines'].delete())
         if 'sync_records' in Base.metadata.tables:
             db.execute(Base.metadata.tables['sync_records'].delete())
+        if 'reputation_appeals' in Base.metadata.tables:
+            db.execute(Base.metadata.tables['reputation_appeals'].delete())
         if 'agents' in Base.metadata.tables:
             db.execute(Base.metadata.tables['agents'].delete())
         if 'user_blacklist' in Base.metadata.tables:

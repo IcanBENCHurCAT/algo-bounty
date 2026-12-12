@@ -34,6 +34,7 @@ ALTER TABLE collateral_deposits      ENABLE ROW LEVEL SECURITY;
 ALTER TABLE vouches                  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_terms_acceptance    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE terms_history            ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reputation_appeals       ENABLE ROW LEVEL SECURITY;
 
 -- ================================================================
 -- Service Role Full Access (Backend Gateway / Worker)
@@ -375,3 +376,23 @@ CREATE POLICY "terms_history_select_all_authenticated"
     ON terms_history FOR SELECT
     TO authenticated
     USING (true);
+
+-- ================================================================
+-- reputation_appeals (GDPR Art. 22 score appeals)
+-- ================================================================
+
+CREATE POLICY "reputation_appeals_service_role_all"
+    ON reputation_appeals FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+CREATE POLICY "reputation_appeals_select_own"
+    ON reputation_appeals FOR SELECT
+    TO authenticated
+    USING (agent_address = auth.uid()::text);
+
+CREATE POLICY "reputation_appeals_insert_own"
+    ON reputation_appeals FOR INSERT
+    TO authenticated
+    WITH CHECK (agent_address = auth.uid()::text);
