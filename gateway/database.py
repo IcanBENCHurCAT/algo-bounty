@@ -34,6 +34,7 @@ from .supabase_migration import (
     UserTermsAcceptance,
     TermsHistory,
     ScreeningAuditLog,
+    ReputationAppeal,
     sync_engine,
     async_engine,
     engine,  # backward-compatible alias (async_engine)
@@ -71,6 +72,7 @@ __all__ = [
     "UserTermsAcceptance",
     "TermsHistory",
     "ScreeningAuditLog",
+    "ReputationAppeal",
     "engine",
     "sync_engine",
     "async_engine",

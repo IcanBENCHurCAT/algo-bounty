@@ -456,3 +456,104 @@ class ScreeningAuditHistoryResponse(BaseModel):
     address: str
     records: list[ScreeningAuditRecord]
     total: int
+
+
+# ─── Reputation Breakdown & GDPR Art. 22 Appeals (Issue #350 Slice 1a) ─────
+
+class DecayConfigResponse(BaseModel):
+    half_life_days: int
+    window_days: int
+    baseline_karma: int
+
+
+class WorkerReputationMetrics(BaseModel):
+    claimed_bounties: int
+    completed_bounties: int
+    disputes_lost: int
+    splits: int
+    total_rejections: int
+    completion_rate: float
+    decayed_completion_score: float
+    quality_score: float
+
+
+class CreatorReputationMetrics(BaseModel):
+    created_bounties: int
+    paid_bounties: int
+    refunded_bounties: int
+    splits: int
+    total_rejections: int
+    payout_rate: float
+    decayed_reliability_score: float
+    reliability_score: float
+
+
+class ReputationFactor(BaseModel):
+    name: str
+    category: str
+    raw_value: float
+    decay_weight: float
+    impact: float
+    explanation: str
+    bounty_id: Optional[str] = None
+    timestamp: Optional[str] = None
+
+
+class GDPRRightsInfo(BaseModel):
+    article: str
+    automated_decision_explanation: str
+    human_review_available: bool
+    appeal_endpoint: str
+    appeal_sla_hours: int
+
+
+class ReputationBreakdownResponse(BaseModel):
+    address: str
+    raw_karma: int
+    effective_karma: float
+    computed_at: str
+    decay_config: DecayConfigResponse
+    worker_metrics: WorkerReputationMetrics
+    creator_metrics: CreatorReputationMetrics
+    factors: list[ReputationFactor]
+    gdpr_rights: GDPRRightsInfo
+
+
+class ReputationAppealCreate(BaseModel):
+    bounty_id: Optional[str] = None
+    contested_factor: Optional[str] = None
+    reason: str
+    evidence: Optional[str] = None
+
+
+class ReputationAppealResponse(BaseModel):
+    id: int
+    agent_address: str
+    bounty_id: Optional[str] = None
+    contested_factor: Optional[str] = None
+    reason: str
+    evidence: Optional[str] = None
+    status: str
+    karma_adjustment: int = 0
+    sla_due_at: str
+    created_at: str
+    resolved_by: Optional[str] = None
+    resolved_at: Optional[str] = None
+    resolution_note: Optional[str] = None
+
+
+class ReputationAppealListResponse(BaseModel):
+    appeals: list[ReputationAppealResponse]
+    total: int
+
+
+class ReputationAppealResolveRequest(BaseModel):
+    action: str  # "uphold", "adjust", or "dismiss"
+    karma_adjustment: int = 0
+    resolution_note: Optional[str] = "Human review completed"
+
+
+class ReputationAppealResolveResponse(BaseModel):
+    appeal: ReputationAppealResponse
+    agent_karma: int
+    message: str

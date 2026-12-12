@@ -23,7 +23,7 @@ from .broker import broker
 from .worker import indexer_worker
 from .routers import (
     auth, bounties, algorand, agents,
-    notifications, events, webhooks, oidc, evaluators, admin, terms, coldstart
+    notifications, events, webhooks, oidc, evaluators, admin, terms, coldstart, reputation
 )
 from .screening import router as screening_router
 
@@ -174,6 +174,7 @@ app.include_router(evaluators.router)
 app.include_router(admin.router)
 app.include_router(terms.router)
 app.include_router(coldstart.router)
+app.include_router(reputation.router)
 app.include_router(screening_router)
 
 # Serve the frontend Dashboard directly under /dashboard

@@ -400,6 +400,25 @@ CREATE TABLE IF NOT EXISTS screening_audit_logs (
 CREATE INDEX IF NOT EXISTS idx_screening_audit_address     ON screening_audit_logs (address);
 CREATE INDEX IF NOT EXISTS idx_screening_audit_bounty_id   ON screening_audit_logs (bounty_id);
 CREATE INDEX IF NOT EXISTS idx_screening_audit_screened_at ON screening_audit_logs (screened_at);
+
+-- GDPR Art. 22 reputation score appeals (Issue #350 Slice 1a)
+CREATE TABLE IF NOT EXISTS reputation_appeals (
+    id                SERIAL PRIMARY KEY,
+    agent_address     VARCHAR NOT NULL REFERENCES agents(address) ON DELETE CASCADE,
+    bounty_id         VARCHAR REFERENCES bounties(bounty_id) ON DELETE SET NULL,
+    contested_factor  VARCHAR,
+    reason            TEXT NOT NULL,
+    evidence          TEXT,
+    status            VARCHAR DEFAULT 'open' NOT NULL,
+    karma_adjustment  INTEGER DEFAULT 0 NOT NULL,
+    sla_due_at        TIMESTAMPTZ NOT NULL,
+    created_at        TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+    resolved_by       VARCHAR,
+    resolved_at       TIMESTAMPTZ,
+    resolution_note   TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_reputation_appeals_agent_address ON reputation_appeals (agent_address);
+CREATE INDEX IF NOT EXISTS ix_reputation_appeals_status ON reputation_appeals (status);
 """
 
 
@@ -749,6 +768,36 @@ class Vouch(Base):
     __table_args__ = (
         UniqueConstraint("vouching_agent", "vouched_agent", "bounty_id", name="uq_vouch_triple"),
     )
+
+
+class ReputationAppeal(Base):
+    """GDPR Art. 22 human-review appeals against automated reputation scoring (Issue #350 Slice 1a)."""
+
+    __tablename__ = "reputation_appeals"
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    agent_address = Column(
+        String,
+        ForeignKey("agents.address", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    bounty_id = Column(
+        String,
+        ForeignKey("bounties.bounty_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    contested_factor = Column(String, nullable=True)
+    reason = Column(Text, nullable=False)
+    evidence = Column(Text, nullable=True)
+    status = Column(String, default="open", index=True, nullable=False)
+    karma_adjustment = Column(Integer, default=0, nullable=False)
+    sla_due_at = Column(DateTime, nullable=False)
+    created_at = Column(
+        DateTime, default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    resolved_by = Column(String, nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    resolution_note = Column(Text, nullable=True)
 
 
 # ---------------------------------------------------------------------------

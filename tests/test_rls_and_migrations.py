@@ -71,6 +71,7 @@ class TestSupabaseRLSPolicies:
             "collateral_deposits",
             "vouches",
             "user_terms_acceptance",
+            "reputation_appeals",
         }
         for policy_name, table, action, body in policy_pattern.findall(sql):
             if table in restricted_tables and action in ("ALL", "SELECT", "UPDATE", "DELETE"):
