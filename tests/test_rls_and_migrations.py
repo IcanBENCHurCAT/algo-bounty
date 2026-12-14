@@ -79,6 +79,28 @@ class TestSupabaseRLSPolicies:
                     f"Sensitive policy {policy_name!r} on {table!r} must not use USING (true)"
                 )
 
+    def test_reputation_appeals_insert_policy_blocks_self_resolution(self):
+        sql = _read_rls_sql()
+        match = re.search(
+            r'CREATE\s+POLICY\s+"reputation_appeals_insert_own"\s+ON\s+reputation_appeals\s+FOR\s+INSERT\s+TO\s+authenticated\s+(.*?);',
+            sql,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        assert match is not None, "Missing reputation_appeals_insert_own INSERT policy"
+        body = match.group(1)
+        required_checks = [
+            r"agent_address\s*=\s*auth\.uid\(\)::text",
+            r"status\s*=\s*'open'",
+            r"karma_adjustment\s*=\s*0\b",
+            r"resolved_by\s+IS\s+NULL",
+            r"resolved_at\s+IS\s+NULL",
+            r"resolution_note\s+IS\s+NULL",
+        ]
+        for pattern in required_checks:
+            assert re.search(pattern, body, flags=re.IGNORECASE), (
+                f"reputation_appeals_insert_own WITH CHECK must enforce /{pattern}/"
+            )
+
 
 class TestAlembicMigrationsParity:
     def test_clean_sqlite_upgrade_head_matches_orm_metadata(self, tmp_path):

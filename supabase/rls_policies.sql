@@ -395,4 +395,11 @@ CREATE POLICY "reputation_appeals_select_own"
 CREATE POLICY "reputation_appeals_insert_own"
     ON reputation_appeals FOR INSERT
     TO authenticated
-    WITH CHECK (agent_address = auth.uid()::text);
+    WITH CHECK (
+        agent_address = auth.uid()::text
+        AND status = 'open'
+        AND karma_adjustment = 0
+        AND resolved_by IS NULL
+        AND resolved_at IS NULL
+        AND resolution_note IS NULL
+    );
