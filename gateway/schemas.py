@@ -557,3 +557,54 @@ class ReputationAppealResolveResponse(BaseModel):
     appeal: ReputationAppealResponse
     agent_karma: int
     message: str
+
+
+# ─── Unified Agent Trust Profile (Issue #350 Slice 1b) ───────────────────────
+
+class TrustSignalItem(BaseModel):
+    key: str
+    category: str
+    status: str
+    weight: float
+    impact: float
+    explanation: str
+
+
+class KyaScreeningSummary(BaseModel):
+    status: str
+    sanctions_match: bool
+    pep_match: bool
+    risk_score: float
+    screened_at: Optional[str] = None
+    screening_hash: Optional[str] = None
+    action: Optional[str] = None
+    reason: Optional[str] = None
+    source: str
+
+
+class StewardTrustSummary(BaseModel):
+    steward_verified: bool
+    has_steward_vc: bool
+    steward_revoked: bool
+    steward_revocation_reason: Optional[str] = None
+    steward_wallet_address: Optional[str] = None
+    steward_identity_hash: Optional[str] = None
+    steward_vc_verified_at: Optional[str] = None
+    live_kya_verified: Optional[bool] = None
+
+
+class UnifiedAgentTrustProfileResponse(BaseModel):
+    address: str
+    trust_score: float
+    trust_tier: str
+    computed_at: str
+    raw_karma: int
+    effective_karma: float
+    active_quarantines: int
+    open_appeals_count: int
+    worker_metrics: WorkerReputationMetrics
+    creator_metrics: CreatorReputationMetrics
+    screening: KyaScreeningSummary
+    steward: StewardTrustSummary
+    signals: list[TrustSignalItem]
+    gdpr_rights: GDPRRightsInfo

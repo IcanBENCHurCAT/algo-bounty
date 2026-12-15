@@ -13,7 +13,11 @@ from ..broker import broker
 from ..config import settings
 from ..database import Agent, Bounty, ReputationAppeal
 from ..dependencies import get_db
-from ..reputation import CONTESTED_FACTORS, compute_reputation_breakdown
+from ..reputation import (
+    CONTESTED_FACTORS,
+    compute_reputation_breakdown,
+    compute_unified_trust_profile,
+)
 from ..schemas import (
     ReputationAppealCreate,
     ReputationAppealListResponse,
@@ -21,6 +25,7 @@ from ..schemas import (
     ReputationAppealResolveResponse,
     ReputationAppealResponse,
     ReputationBreakdownResponse,
+    UnifiedAgentTrustProfileResponse,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["reputation"])
@@ -130,6 +135,37 @@ def submit_reputation_appeal(
     db.commit()
     db.refresh(appeal)
     return _appeal_to_dict(appeal)
+
+
+@router.get(
+    "/agents/me/trust-profile",
+    response_model=UnifiedAgentTrustProfileResponse,
+    summary="Get my unified Agent Trust & KYA Profile",
+    description="Aggregate decayed AlgoBounty reputation metrics with KYA sanctions screening and steward accountability signals for the authenticated agent.",
+)
+def get_my_trust_profile(
+    include_live_kya: bool = False,
+    db: Session = Depends(get_db),
+    current_user: str = Depends(get_current_user),
+):
+    return get_agent_trust_profile(current_user, include_live_kya=include_live_kya, db=db)
+
+
+@router.get(
+    "/agents/{address}/trust-profile",
+    response_model=UnifiedAgentTrustProfileResponse,
+    summary="Get unified Agent Trust & KYA Profile by address",
+    description="Aggregate decayed AlgoBounty reputation metrics with KYA sanctions screening and steward VC accountability signals (no PII exposed).",
+)
+def get_agent_trust_profile(
+    address: str,
+    include_live_kya: bool = False,
+    db: Session = Depends(get_db),
+):
+    agent = db.query(Agent).filter(Agent.address == address).first()
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return compute_unified_trust_profile(db, agent, include_live_kya=include_live_kya)
 
 
 @router.get(

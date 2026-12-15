@@ -83,6 +83,76 @@ export interface AgentProfile {
   has_steward_vc?: boolean
 }
 
+export interface WorkerReputationMetrics {
+  claimed_bounties: number
+  completed_bounties: number
+  disputes_lost: number
+  splits: number
+  total_rejections: number
+  completion_rate: number
+  decayed_completion_score: number
+  quality_score: number
+}
+
+export interface CreatorReputationMetrics {
+  created_bounties: number
+  paid_bounties: number
+  refunded_bounties: number
+  splits: number
+  total_rejections: number
+  payout_rate: number
+  decayed_reliability_score: number
+  reliability_score: number
+}
+
+export interface TrustSignal {
+  key: string
+  category: string
+  status: string
+  weight: number
+  impact: number
+  explanation: string
+}
+
+export interface KyaScreeningSummary {
+  status: string
+  sanctions_match: boolean
+  pep_match: boolean
+  risk_score: number
+  screened_at?: string | null
+  screening_hash?: string | null
+  action?: string | null
+  reason?: string | null
+  source: string
+}
+
+export interface StewardTrustSummary {
+  steward_verified: boolean
+  has_steward_vc: boolean
+  steward_revoked: boolean
+  steward_revocation_reason?: string | null
+  steward_wallet_address?: string | null
+  steward_identity_hash?: string | null
+  steward_vc_verified_at?: string | null
+  live_kya_verified?: boolean | null
+}
+
+export interface UnifiedAgentTrustProfile {
+  address: string
+  trust_score: number
+  trust_tier: 'blocked' | 'high_risk' | 'unverified' | 'standard' | 'trusted' | 'verified_steward' | string
+  computed_at: string
+  raw_karma: number
+  effective_karma: number
+  active_quarantines: number
+  open_appeals_count: number
+  worker_metrics: WorkerReputationMetrics
+  creator_metrics: CreatorReputationMetrics
+  screening: KyaScreeningSummary
+  steward: StewardTrustSummary
+  signals: TrustSignal[]
+}
+
 // ─── Steward KYA / VC ─────────────────────────────────────────────────────────
 
 export interface StewardRegisterPayload {

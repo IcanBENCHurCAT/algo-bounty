@@ -5,10 +5,18 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .database import AccountQuarantine, Agent, Bounty, ReputationAppeal
+from .database import (
+    AccountQuarantine,
+    Agent,
+    Bounty,
+    ReputationAppeal,
+    ScreeningAuditLog,
+    UserBlacklist,
+)
 
 CONTESTED_FACTORS = (
     "worker_quality",
@@ -387,4 +395,299 @@ def compute_reputation_breakdown(
             "appeal_endpoint": "/api/v1/agents/me/reputation/appeals",
             "appeal_sla_hours": appeal_sla_hours,
         },
+    }
+
+
+def _resolve_screening_summary(db: Session, address: str) -> dict[str, Any]:
+    """Summarize the latest local sanctions/PEP screening state for an agent address."""
+    norm_addr = (address or "").strip()
+    addr_upper = norm_addr.upper()
+
+    blacklist_row = (
+        db.query(UserBlacklist)
+        .filter(
+            func.upper(func.trim(UserBlacklist.address)) == addr_upper,
+            UserBlacklist.status == "active",
+        )
+        .first()
+    )
+    if blacklist_row is not None:
+        blacklisted_at = _as_utc(blacklist_row.blacklisted_at)
+        return {
+            "status": "blocked",
+            "sanctions_match": True,
+            "pep_match": False,
+            "risk_score": 1.0,
+            "screened_at": blacklisted_at.isoformat() if blacklisted_at else None,
+            "screening_hash": None,
+            "action": "blacklist",
+            "reason": blacklist_row.reason,
+            "source": "local_blacklist",
+        }
+
+    latest_audit = (
+        db.query(ScreeningAuditLog)
+        .filter(func.upper(func.trim(ScreeningAuditLog.address)) == addr_upper)
+        .order_by(ScreeningAuditLog.screened_at.desc(), ScreeningAuditLog.id.desc())
+        .first()
+    )
+    if latest_audit is not None:
+        screened_at = _as_utc(latest_audit.screened_at)
+        return {
+            "status": (latest_audit.status or "pending").strip().lower(),
+            "sanctions_match": bool(latest_audit.sanctions_match),
+            "pep_match": bool(latest_audit.pep_match),
+            "risk_score": float(latest_audit.risk_score or 0.0),
+            "screened_at": screened_at.isoformat() if screened_at else None,
+            "screening_hash": latest_audit.screening_hash,
+            "action": latest_audit.action,
+            "reason": latest_audit.reason,
+            "source": "screening_audit_log",
+        }
+
+    return {
+        "status": "unscreened",
+        "sanctions_match": False,
+        "pep_match": False,
+        "risk_score": 0.0,
+        "screened_at": None,
+        "screening_hash": None,
+        "action": None,
+        "reason": "No screening audit record found for this address yet.",
+        "source": "none",
+    }
+
+
+def _resolve_live_kya_verified(agent: Agent) -> Optional[bool]:
+    """Query live KYA wallet verification when requested, returning None on transient errors."""
+    if not getattr(settings, "KYA_SERVICE_URL", None):
+        return None
+    target_wallet = getattr(agent, "steward_of_steward_address", None) or agent.address
+    if not target_wallet:
+        return None
+    try:
+        from .steward_vc import fetch_kya_wallet_verification
+
+        res = fetch_kya_wallet_verification(target_wallet)
+        return bool(res.get("isVerified", False))
+    except Exception:
+        return None
+
+
+def compute_unified_trust_profile(
+    db: Session,
+    agent: Agent,
+    *,
+    now: Optional[datetime] = None,
+    include_live_kya: bool = False,
+) -> dict[str, Any]:
+    """Aggregate decayed AlgoBounty reputation with KYA screening & steward signals (Issue #350 Slice 1b)."""
+    now_utc = _as_utc(now) or datetime.now(timezone.utc)
+    breakdown = compute_reputation_breakdown(db, agent, now=now_utc)
+    worker_metrics = breakdown["worker_metrics"]
+    creator_metrics = breakdown["creator_metrics"]
+    effective_karma = float(breakdown["effective_karma"])
+
+    screening = _resolve_screening_summary(db, agent.address)
+    active_quarantines = (
+        db.query(AccountQuarantine)
+        .filter(
+            AccountQuarantine.address == agent.address,
+            AccountQuarantine.status == "active",
+        )
+        .count()
+    )
+    open_appeals_count = (
+        db.query(ReputationAppeal)
+        .filter(
+            ReputationAppeal.agent_address == agent.address,
+            ReputationAppeal.status == "open",
+        )
+        .count()
+    )
+
+    steward_verified = bool(getattr(agent, "steward_verified", False))
+    has_steward_vc = bool(getattr(agent, "steward_vc", None))
+    steward_revoked = bool(getattr(agent, "steward_revoked", False))
+    steward_vc_verified_at = _as_utc(getattr(agent, "steward_vc_verified_at", None))
+    live_kya_verified = _resolve_live_kya_verified(agent) if include_live_kya else None
+
+    # Public-safe steward summary: explicitly excludes PII (e.g. steward_email)
+    steward_summary = {
+        "steward_verified": steward_verified,
+        "has_steward_vc": has_steward_vc,
+        "steward_revoked": steward_revoked,
+        "steward_revocation_reason": getattr(agent, "steward_revocation_reason", None),
+        "steward_wallet_address": getattr(agent, "steward_of_steward_address", None),
+        "steward_identity_hash": getattr(agent, "steward_identity_hash", None),
+        "steward_vc_verified_at": (
+            steward_vc_verified_at.isoformat() if steward_vc_verified_at else None
+        ),
+        "live_kya_verified": live_kya_verified,
+    }
+
+    # Weighted 0..100 trust components
+    karma_impact = round(min(40.0, (max(0.0, effective_karma) / 100.0) * 40.0), 2)
+    worker_has_history = worker_metrics["claimed_bounties"] > 0
+    worker_impact = round(
+        (worker_metrics["quality_score"] / 100.0) * 20.0 if worker_has_history else 10.0,
+        2,
+    )
+    creator_has_history = creator_metrics["created_bounties"] > 0
+    creator_impact = round(
+        (creator_metrics["reliability_score"] / 100.0) * 15.0 if creator_has_history else 7.5,
+        2,
+    )
+
+    scr_status = screening["status"]
+    if scr_status == "blocked":
+        screening_impact = -100.0
+        screening_signal_status = "blocked"
+        screening_expl = screening.get("reason") or "Address is blocked by sanctions policy."
+    elif scr_status == "flagged":
+        screening_impact = -15.0
+        screening_signal_status = "flagged"
+        screening_expl = screening.get("reason") or "Address flagged for compliance review (score capped)."
+    elif scr_status == "passed":
+        screening_impact = 15.0
+        screening_signal_status = "passed"
+        screening_expl = "Latest KYA/OFAC sanctions screening passed."
+    else:
+        screening_impact = 0.0
+        screening_signal_status = "unverified"
+        screening_expl = "No completed KYA sanctions screening audit record yet."
+
+    if steward_revoked:
+        steward_impact = -100.0
+        steward_signal_status = "revoked"
+        steward_expl = (
+            f"Human steward binding revoked ({steward_summary['steward_revocation_reason'] or 'revoked'})."
+        )
+    elif steward_verified and has_steward_vc:
+        steward_impact = 10.0
+        steward_signal_status = "verified"
+        steward_expl = "Human steward bound via verified W3C Verifiable Credential."
+    elif steward_verified:
+        steward_impact = 5.0
+        steward_signal_status = "legacy_verified"
+        steward_expl = "Human steward marked verified (legacy attestation without bound VC)."
+    else:
+        steward_impact = 0.0
+        steward_signal_status = "unverified"
+        steward_expl = "No verified human steward bound."
+
+    quarantine_impact = -100.0 if active_quarantines > 0 else 0.0
+    quarantine_status = "blocked" if active_quarantines > 0 else "clear"
+    quarantine_expl = (
+        f"{active_quarantines} active account quarantine(s) block trust standing."
+        if active_quarantines > 0
+        else "No active account quarantines."
+    )
+
+    signals = [
+        {
+            "key": "decayed_karma",
+            "category": "reputation",
+            "status": "positive" if effective_karma >= 25 else "low",
+            "weight": 40.0,
+            "impact": karma_impact,
+            "explanation": f"Time-decayed effective karma {effective_karma:.2f} (raw {breakdown['raw_karma']}).",
+        },
+        {
+            "key": "worker_quality",
+            "category": "reputation",
+            "status": "positive" if worker_metrics["quality_score"] >= 70 else "neutral",
+            "weight": 20.0,
+            "impact": worker_impact,
+            "explanation": (
+                f"Worker quality score {worker_metrics['quality_score']:.1f}/100 across "
+                f"{worker_metrics['completed_bounties']} completed bounties."
+                if worker_has_history
+                else "Neutral prior (no worker bounty history yet)."
+            ),
+        },
+        {
+            "key": "creator_reliability",
+            "category": "reputation",
+            "status": "positive" if creator_metrics["reliability_score"] >= 70 else "neutral",
+            "weight": 15.0,
+            "impact": creator_impact,
+            "explanation": (
+                f"Creator reliability score {creator_metrics['reliability_score']:.1f}/100 across "
+                f"{creator_metrics['created_bounties']} created bounties."
+                if creator_has_history
+                else "Neutral prior (no creator bounty history yet)."
+            ),
+        },
+        {
+            "key": "kya_sanctions",
+            "category": "kya_compliance",
+            "status": screening_signal_status,
+            "weight": 15.0,
+            "impact": screening_impact,
+            "explanation": screening_expl,
+        },
+        {
+            "key": "steward_vc",
+            "category": "steward_accountability",
+            "status": steward_signal_status,
+            "weight": 10.0,
+            "impact": steward_impact,
+            "explanation": steward_expl,
+        },
+        {
+            "key": "account_quarantine",
+            "category": "compliance_hold",
+            "status": quarantine_status,
+            "weight": 0.0,
+            "impact": quarantine_impact,
+            "explanation": quarantine_expl,
+        },
+    ]
+
+    raw_total = (
+        karma_impact
+        + worker_impact
+        + creator_impact
+        + screening_impact
+        + steward_impact
+        + quarantine_impact
+    )
+    if scr_status == "blocked" or steward_revoked or active_quarantines > 0:
+        trust_score = 0.0
+        trust_tier = "blocked"
+    elif scr_status == "flagged":
+        trust_score = round(min(35.0, max(0.0, raw_total)), 2)
+        trust_tier = "high_risk"
+    else:
+        trust_score = round(max(0.0, min(100.0, raw_total)), 2)
+        if (
+            trust_score >= 80.0
+            and steward_verified
+            and has_steward_vc
+            and scr_status == "passed"
+        ):
+            trust_tier = "verified_steward"
+        elif trust_score >= 65.0:
+            trust_tier = "trusted"
+        elif trust_score >= 40.0:
+            trust_tier = "standard"
+        else:
+            trust_tier = "unverified"
+
+    return {
+        "address": agent.address,
+        "trust_score": trust_score,
+        "trust_tier": trust_tier,
+        "computed_at": now_utc.isoformat(),
+        "raw_karma": breakdown["raw_karma"],
+        "effective_karma": effective_karma,
+        "active_quarantines": active_quarantines,
+        "open_appeals_count": open_appeals_count,
+        "worker_metrics": worker_metrics,
+        "creator_metrics": creator_metrics,
+        "screening": screening,
+        "steward": steward_summary,
+        "signals": signals,
+        "gdpr_rights": breakdown["gdpr_rights"],
     }

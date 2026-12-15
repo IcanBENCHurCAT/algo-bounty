@@ -3,6 +3,7 @@ import type {
   BountyListResponse,
   BountyFilters,
   AgentProfile,
+  UnifiedAgentTrustProfile,
   AuthChallenge,
   AuthResponse,
   NotificationItem,
@@ -217,6 +218,12 @@ export async function abandonBounty(
 
 export async function getAgentProfile(address: string): Promise<AgentProfile> {
   return apiFetch<AgentProfile>(`/api/v1/agents/${address}`)
+}
+
+export async function getAgentTrustProfile(
+  address: string,
+): Promise<UnifiedAgentTrustProfile> {
+  return apiFetch<UnifiedAgentTrustProfile>(`/api/v1/agents/${address}/trust-profile`)
 }
 
 export async function getMyProfile(token: string): Promise<AgentProfile> {
