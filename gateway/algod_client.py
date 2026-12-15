@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from algosdk.v2client import algod, indexer
 from algosdk import account
@@ -279,6 +280,17 @@ def compile_escrow_contract(program_type: str = "approval") -> str:
     contract_path = base_dir / "escrow.py"
     content = None
 
+    is_mainnet = (NODE_ENV == "mainnet" or settings.ALGORAND_NETWORK == "mainnet")
+    if is_mainnet:
+        claim_timeout = 172800  # 48 hours
+        dispute_timeout = 2592000  # 30 days
+        abandonment_timeout = 604800  # 7 days
+    else:
+        claim_timeout = 120  # 2 minutes
+        dispute_timeout = 300  # 5 minutes
+        abandonment_timeout = 300  # 5 minutes
+    platform_fee = 200  # 2% / 200 bps
+
     # 1. Try subprocess compile first
     try:
         algokit_cmd = 'algokit'
@@ -289,22 +301,42 @@ def compile_escrow_contract(program_type: str = "approval") -> str:
         elif venv_algokit_nix.exists():
             algokit_cmd = str(venv_algokit_nix)
 
-        result = subprocess.run(
-            [algokit_cmd, 'compile', 'python', str(contract_path), '--out-dir', str(base_dir / 'artifacts'), '--output-teal', '--template-var', 'DISPUTE_TIMEOUT=300', '--template-var', 'CLAIM_TIMEOUT=120'],
-            capture_output=True, text=True, timeout=30, shell=False
-        )
-        if result.returncode == 0:
-            stdout_str = getattr(result, "stdout", "")
-            # If mock compiler in unit tests, return the mock stdout.
-            if stdout_str and "info: " not in stdout_str and stdout_str.strip():
-                content = stdout_str.strip()
-            else:
-                # Real compiler run: load from the output files in artifacts
-                suffix = "approval" if program_type == "approval" else "clear"
-                out_file = base_dir / "artifacts" / f"EscrowContract.{suffix}.teal"
-                if out_file.exists():
-                    with open(out_file) as fh:
-                        content = fh.read().strip()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            result = subprocess.run(
+                [
+                    algokit_cmd,
+                    'compile',
+                    'python',
+                    str(contract_path),
+                    '--out-dir',
+                    tmp_dir,
+                    '--output-teal',
+                    '--target-avm-version',
+                    '12',
+                    '--template-var',
+                    f'CLAIM_TIMEOUT={claim_timeout}',
+                    '--template-var',
+                    f'PLATFORM_FEE={platform_fee}',
+                    '--template-var',
+                    f'ABANDONMENT_TIMEOUT={abandonment_timeout}',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                shell=False,
+            )
+            if result.returncode == 0:
+                stdout_str = getattr(result, "stdout", "")
+                # If mock compiler in unit tests, return the mock stdout.
+                if stdout_str and "info: " not in stdout_str and stdout_str.strip():
+                    content = stdout_str.strip()
+                else:
+                    # Real compiler run: load from temporary output files without dirtying tracked artifacts/
+                    suffix = "approval" if program_type == "approval" else "clear"
+                    out_file = Path(tmp_dir) / f"EscrowContract.{suffix}.teal"
+                    if out_file.exists():
+                        with open(out_file) as fh:
+                            content = fh.read().strip()
     except FileNotFoundError:
         pass
     except Exception:
@@ -312,7 +344,6 @@ def compile_escrow_contract(program_type: str = "approval") -> str:
 
     # 2. Try pre-compiled artifacts in /artifacts (NODE_ENV specific)
     if not content:
-        is_mainnet = (NODE_ENV == "mainnet" or settings.ALGORAND_NETWORK == "mainnet")
         variant = "mainnet" if is_mainnet else "testnet"
         suffix = "" if program_type == "approval" else "_clear"
         teal_file = base_dir / "artifacts" / f"escrow_{variant}{suffix}.teal"
@@ -336,16 +367,10 @@ def compile_escrow_contract(program_type: str = "approval") -> str:
         content = "#pragma version 10\nint 1"
 
     # Replace template variables
-    is_mainnet = (NODE_ENV == "mainnet" or settings.ALGORAND_NETWORK == "mainnet")
-    if is_mainnet:
-        claim_timeout = 172800  # 48 hours
-        dispute_timeout = 2592000  # 30 days
-    else:
-        claim_timeout = 120  # 2 minutes
-        dispute_timeout = 300  # 5 minutes
-
     content = content.replace("TMPL_CLAIM_TIMEOUT", str(claim_timeout))
     content = content.replace("TMPL_DISPUTE_TIMEOUT", str(dispute_timeout))
+    content = content.replace("TMPL_PLATFORM_FEE", str(platform_fee))
+    content = content.replace("TMPL_ABANDONMENT_TIMEOUT", str(abandonment_timeout))
 
     if program_type == "approval":
         ESCROW_TEAL = content
