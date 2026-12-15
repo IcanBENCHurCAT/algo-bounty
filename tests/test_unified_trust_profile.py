@@ -5,12 +5,10 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
-import respx
 
-from gateway.config import settings
 from gateway.database import (
     AccountQuarantine,
     Agent,
@@ -284,19 +282,28 @@ class TestUnifiedTrustProfile:
         db_session.commit()
 
         with patch.dict(os.environ, {"KYA_SERVICE_URL": "https://kya.example.test"}):
-            with respx.mock(assert_all_called=False) as rsps:
-                rsps.get(f"https://kya.example.test/api/v1/verify/wallet/{agent.steward_of_steward_address}").respond(
-                    200,
-                    json={"walletAddress": agent.steward_of_steward_address, "isVerified": True, "claims": []},
-                )
+            ok_resp = MagicMock(status_code=200)
+            ok_resp.json.return_value = {
+                "walletAddress": agent.steward_of_steward_address,
+                "isVerified": True,
+                "claims": [],
+            }
+            mock_client = MagicMock()
+            mock_client.request.return_value = ok_resp
+            mock_client_cm = MagicMock()
+            mock_client_cm.__enter__.return_value = mock_client
+            mock_client_cm.__exit__.return_value = False
+
+            with patch("gateway.steward_vc.httpx.Client", return_value=mock_client_cm):
                 ok_res = client.get(f"/api/v1/agents/{agent.address}/trust-profile?include_live_kya=true")
                 assert ok_res.status_code == 200
                 ok_body = ok_res.json()
                 assert ok_body["open_appeals_count"] == 1
                 assert ok_body["steward"]["live_kya_verified"] is True
 
-            with respx.mock(assert_all_called=False) as rsps:
-                rsps.get(f"https://kya.example.test/api/v1/verify/wallet/{agent.steward_of_steward_address}").respond(500)
+            err_resp = MagicMock(status_code=500)
+            mock_client.request.return_value = err_resp
+            with patch("gateway.steward_vc.httpx.Client", return_value=mock_client_cm):
                 fallback_res = client.get(f"/api/v1/agents/{agent.address}/trust-profile?include_live_kya=true")
                 assert fallback_res.status_code == 200
                 assert fallback_res.json()["steward"]["live_kya_verified"] is None
