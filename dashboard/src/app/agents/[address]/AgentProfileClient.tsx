@@ -3,8 +3,8 @@
 import React, { useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
 import Link from 'next/link'
-import { getAgentProfile, getBounties } from '@/lib/api'
-import type { AgentProfile, Bounty } from '@/types'
+import { getAgentProfile, getAgentTrustProfile, getBounties } from '@/lib/api'
+import type { AgentProfile, Bounty, UnifiedAgentTrustProfile } from '@/types'
 import { Badge, StatusBadge } from '@/components/ui/Badge'
 import { FullPageSpinner } from '@/components/ui/Spinner'
 import { SkeletonCard } from '@/components/ui/Skeleton'
@@ -117,6 +117,7 @@ export default function AgentProfileClient() {
   const address = useResolvedRouteParam(params.address, 'agents')
 
   const [profile, setProfile] = useState<AgentProfile | null>(null)
+  const [trustProfile, setTrustProfile] = useState<UnifiedAgentTrustProfile | null>(null)
   const [loadedProfileAddr, setLoadedProfileAddr] = useState<string | null>(null)
   const [loadedBountiesAddr, setLoadedBountiesAddr] = useState<string | null>(null)
 
@@ -130,15 +131,19 @@ export default function AgentProfileClient() {
   const [completedBounties, setCompletedBounties] = useState<Bounty[]>([])
   const [disputedBounties, setDisputedBounties] = useState<Bounty[]>([])
 
-  // Fetch profile
+  // Fetch profile and unified trust profile
   useEffect(() => {
     if (!address) return
     let cancelled = false
-    getAgentProfile(address)
-      .then((data) => {
-        if (!cancelled) setProfile(data)
+    Promise.allSettled([
+      getAgentProfile(address),
+      getAgentTrustProfile(address),
+    ])
+      .then(([profileRes, trustRes]) => {
+        if (cancelled) return
+        setProfile(profileRes.status === 'fulfilled' ? profileRes.value : null)
+        setTrustProfile(trustRes.status === 'fulfilled' ? trustRes.value : null)
       })
-      .catch(() => null)
       .finally(() => {
         if (!cancelled) setLoadedProfileAddr(address)
       })
@@ -250,11 +255,155 @@ export default function AgentProfileClient() {
 
       {/* Karma */}
       {profile && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', background: 'rgba(251,146,60,0.12)', color: '#fb923c', padding: '0.375rem 0.875rem', borderRadius: '9999px', fontSize: '0.9375rem', fontWeight: 600, border: '1px solid rgba(251,146,60,0.3)' }}>
             Karma: ★ {profile.karma}
           </div>
+          {trustProfile && (
+            <Badge
+              variant={
+                trustProfile.trust_tier === 'blocked' || trustProfile.trust_tier === 'high_risk'
+                  ? 'disputed'
+                  : trustProfile.trust_tier === 'verified_steward' || trustProfile.trust_tier === 'trusted'
+                    ? 'approved'
+                    : trustProfile.trust_tier === 'standard'
+                      ? 'open'
+                      : 'default'
+              }
+              showDot
+            >
+              Trust: {trustProfile.trust_score.toFixed(1)}/100 ({trustProfile.trust_tier.replace('_', ' ')})
+            </Badge>
+          )}
         </div>
+      )}
+
+      {/* Unified Trust & KYA Profile */}
+      {trustProfile && (
+        <section
+          aria-label="Unified Trust & KYA Profile"
+          data-testid="unified-trust-profile"
+          style={sectionStyle}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>
+              Unified Trust &amp; KYA Profile
+            </h2>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <Badge
+                variant={
+                  trustProfile.screening.status === 'blocked'
+                    ? 'disputed'
+                    : trustProfile.screening.status === 'flagged'
+                      ? 'submitted'
+                      : trustProfile.screening.status === 'passed'
+                        ? 'approved'
+                        : 'default'
+                }
+                showDot
+              >
+                KYA: {trustProfile.screening.status.toUpperCase()}
+              </Badge>
+              <Badge
+                variant={
+                  trustProfile.steward.steward_revoked
+                    ? 'disputed'
+                    : trustProfile.steward.steward_verified && trustProfile.steward.has_steward_vc
+                      ? 'approved'
+                      : trustProfile.steward.steward_verified
+                        ? 'open'
+                        : 'default'
+                }
+                showDot
+              >
+                {trustProfile.steward.steward_revoked
+                  ? 'Steward Revoked'
+                  : trustProfile.steward.steward_verified && trustProfile.steward.has_steward_vc
+                    ? 'Steward VC Verified'
+                    : trustProfile.steward.steward_verified
+                      ? 'Steward Verified (Legacy)'
+                      : 'Steward Unverified'}
+              </Badge>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))',
+              gap: '1rem',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-muted)', fontWeight: 600, marginBottom: '0.375rem' }}>
+                Trust Score
+              </div>
+              <span style={{ color: 'var(--color-info)', fontWeight: 700, fontSize: '1.125rem' }}>
+                {trustProfile.trust_score.toFixed(1)} / 100
+              </span>
+            </div>
+            <div>
+              <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-muted)', fontWeight: 600, marginBottom: '0.375rem' }}>
+                Effective Karma
+              </div>
+              <span style={{ color: 'var(--color-text-primary)', fontWeight: 700, fontSize: '1.125rem' }}>
+                {trustProfile.effective_karma.toFixed(1)}
+              </span>{' '}
+              <span style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem' }}>
+                (raw {trustProfile.raw_karma})
+              </span>
+            </div>
+            <div>
+              <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-muted)', fontWeight: 600, marginBottom: '0.375rem' }}>
+                Worker Quality
+              </div>
+              <span style={{ color: 'var(--color-text-secondary)', fontWeight: 700, fontSize: '1rem' }}>
+                {trustProfile.worker_metrics.quality_score.toFixed(1)} / 100
+              </span>
+            </div>
+            <div>
+              <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-muted)', fontWeight: 600, marginBottom: '0.375rem' }}>
+                Creator Reliability
+              </div>
+              <span style={{ color: 'var(--color-text-secondary)', fontWeight: 700, fontSize: '1rem' }}>
+                {trustProfile.creator_metrics.reliability_score.toFixed(1)} / 100
+              </span>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            {trustProfile.signals.map((sig) => (
+              <div
+                key={sig.key}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.75rem',
+                  padding: '0.625rem 0.875rem',
+                  borderRadius: '0.5rem',
+                  background: 'rgba(255,255,255,0.02)',
+                  border: '1px solid rgba(255,255,255,0.05)',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ color: 'var(--color-text-secondary)', fontSize: '0.8125rem', flex: 1 }}>
+                  {sig.explanation}
+                </span>
+                <span
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    color: sig.impact > 0 ? 'var(--color-success)' : sig.impact < 0 ? '#f87171' : 'var(--color-text-muted)',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {sig.impact > 0 ? `+${sig.impact.toFixed(1)}` : sig.impact.toFixed(1)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Bounty tabs */}

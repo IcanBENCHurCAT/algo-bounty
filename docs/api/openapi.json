@@ -2988,6 +2988,108 @@
         }
       }
     },
+    "/api/v1/agents/me/trust-profile": {
+      "get": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "Get my unified Agent Trust & KYA Profile",
+        "description": "Aggregate decayed AlgoBounty reputation metrics with KYA sanctions screening and steward accountability signals for the authenticated agent.",
+        "operationId": "get_my_trust_profile_api_v1_agents_me_trust_profile_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "include_live_kya",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Live Kya"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnifiedAgentTrustProfileResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{address}/trust-profile": {
+      "get": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "Get unified Agent Trust & KYA Profile by address",
+        "description": "Aggregate decayed AlgoBounty reputation metrics with KYA sanctions screening and steward VC accountability signals (no PII exposed).",
+        "operationId": "get_agent_trust_profile_api_v1_agents__address__trust_profile_get",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Address"
+            }
+          },
+          {
+            "name": "include_live_kya",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Live Kya"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnifiedAgentTrustProfileResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agents/{address}/reputation": {
       "get": {
         "tags": [
@@ -4944,6 +5046,83 @@
         ],
         "title": "HealthResponse"
       },
+      "KyaScreeningSummary": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "sanctions_match": {
+            "type": "boolean",
+            "title": "Sanctions Match"
+          },
+          "pep_match": {
+            "type": "boolean",
+            "title": "Pep Match"
+          },
+          "risk_score": {
+            "type": "number",
+            "title": "Risk Score"
+          },
+          "screened_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Screened At"
+          },
+          "screening_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Screening Hash"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "sanctions_match",
+          "pep_match",
+          "risk_score",
+          "source"
+        ],
+        "title": "KyaScreeningSummary"
+      },
       "ListBountiesResponse": {
         "properties": {
           "bounties": {
@@ -5883,6 +6062,84 @@
         ],
         "title": "StewardRevokeResponse"
       },
+      "StewardTrustSummary": {
+        "properties": {
+          "steward_verified": {
+            "type": "boolean",
+            "title": "Steward Verified"
+          },
+          "has_steward_vc": {
+            "type": "boolean",
+            "title": "Has Steward Vc"
+          },
+          "steward_revoked": {
+            "type": "boolean",
+            "title": "Steward Revoked"
+          },
+          "steward_revocation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Revocation Reason"
+          },
+          "steward_wallet_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Wallet Address"
+          },
+          "steward_identity_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Identity Hash"
+          },
+          "steward_vc_verified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steward Vc Verified At"
+          },
+          "live_kya_verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Kya Verified"
+          }
+        },
+        "type": "object",
+        "required": [
+          "steward_verified",
+          "has_steward_vc",
+          "steward_revoked"
+        ],
+        "title": "StewardTrustSummary"
+      },
       "StewardVerifyInitiateRequest": {
         "properties": {
           "steward_email": {
@@ -6169,6 +6426,120 @@
           "needs_withholding"
         ],
         "title": "TaxUpdateResponse"
+      },
+      "TrustSignalItem": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "weight": {
+            "type": "number",
+            "title": "Weight"
+          },
+          "impact": {
+            "type": "number",
+            "title": "Impact"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "category",
+          "status",
+          "weight",
+          "impact",
+          "explanation"
+        ],
+        "title": "TrustSignalItem"
+      },
+      "UnifiedAgentTrustProfileResponse": {
+        "properties": {
+          "address": {
+            "type": "string",
+            "title": "Address"
+          },
+          "trust_score": {
+            "type": "number",
+            "title": "Trust Score"
+          },
+          "trust_tier": {
+            "type": "string",
+            "title": "Trust Tier"
+          },
+          "computed_at": {
+            "type": "string",
+            "title": "Computed At"
+          },
+          "raw_karma": {
+            "type": "integer",
+            "title": "Raw Karma"
+          },
+          "effective_karma": {
+            "type": "number",
+            "title": "Effective Karma"
+          },
+          "active_quarantines": {
+            "type": "integer",
+            "title": "Active Quarantines"
+          },
+          "open_appeals_count": {
+            "type": "integer",
+            "title": "Open Appeals Count"
+          },
+          "worker_metrics": {
+            "$ref": "#/components/schemas/WorkerReputationMetrics"
+          },
+          "creator_metrics": {
+            "$ref": "#/components/schemas/CreatorReputationMetrics"
+          },
+          "screening": {
+            "$ref": "#/components/schemas/KyaScreeningSummary"
+          },
+          "steward": {
+            "$ref": "#/components/schemas/StewardTrustSummary"
+          },
+          "signals": {
+            "items": {
+              "$ref": "#/components/schemas/TrustSignalItem"
+            },
+            "type": "array",
+            "title": "Signals"
+          },
+          "gdpr_rights": {
+            "$ref": "#/components/schemas/GDPRRightsInfo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "address",
+          "trust_score",
+          "trust_tier",
+          "computed_at",
+          "raw_karma",
+          "effective_karma",
+          "active_quarantines",
+          "open_appeals_count",
+          "worker_metrics",
+          "creator_metrics",
+          "screening",
+          "steward",
+          "signals",
+          "gdpr_rights"
+        ],
+        "title": "UnifiedAgentTrustProfileResponse"
       },
       "ValidationError": {
         "properties": {
