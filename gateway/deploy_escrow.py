@@ -26,7 +26,7 @@ if __name__ == "__main__":
     from gateway.config import settings
     from gateway.algod_client import get_default_account
     acc = get_default_account()
-    print("LOADED PRIVATE KEY PREFIX:", settings.PLATFORM_PRIVATE_KEY[:10] if settings.PLATFORM_PRIVATE_KEY else None)
+    print("PLATFORM_PRIVATE_KEY CONFIGURED:", bool(settings.PLATFORM_PRIVATE_KEY))
     print("LOADED ACCOUNT ADDRESS:", acc.address if acc else None)
     res = deploy_escrow_on_testnet()
     if res["success"]:

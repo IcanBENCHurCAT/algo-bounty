@@ -139,6 +139,86 @@ def test_compile_escrow_contract_docstring_fallback():
         res = algod_client.compile_escrow_contract()
         assert "code_body" in res
 
+
+def test_compile_escrow_contract_subprocess_uses_avm12_and_temp_dir():
+    from pathlib import Path
+
+    captured_cmd = []
+
+    def fake_run(cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        out_dir = Path(cmd[cmd.index("--out-dir") + 1])
+        (out_dir / "EscrowContract.approval.teal").write_text(
+            "#pragma version 12\nintcblock TMPL_PLATFORM_FEE TMPL_CLAIM_TIMEOUT TMPL_ABANDONMENT_TIMEOUT\n"
+        )
+        return MagicMock(returncode=0, stdout="info: compiled\n")
+
+    with patch("gateway.algod_client.ESCROW_TEAL", None), \
+         patch.object(algod_client, "NODE_ENV", "testnet"), \
+         patch.dict(os.environ, {"ALGORAND_NETWORK": "testnet"}), \
+         patch("subprocess.run", side_effect=fake_run):
+        res = algod_client.compile_escrow_contract("approval")
+
+    assert "--target-avm-version" in captured_cmd
+    assert captured_cmd[captured_cmd.index("--target-avm-version") + 1] == "12"
+    out_dir_arg = Path(captured_cmd[captured_cmd.index("--out-dir") + 1])
+    assert out_dir_arg.name != "artifacts"
+    assert "CLAIM_TIMEOUT=120" in captured_cmd
+    assert "PLATFORM_FEE=200" in captured_cmd
+    assert "ABANDONMENT_TIMEOUT=300" in captured_cmd
+    assert res.startswith("#pragma version 12")
+    assert "TMPL_" not in res
+    assert "intcblock 200 120 300" in res
+
+
+@pytest.mark.parametrize(
+    "network,expected_claim,expected_abandonment",
+    [
+        ("testnet", "120", "300"),
+        ("mainnet", "172800", "604800"),
+    ],
+)
+def test_compile_escrow_contract_precompiled_resolves_all_tmpl_vars(
+    network, expected_claim, expected_abandonment
+):
+    with patch("gateway.algod_client.ESCROW_TEAL", None), \
+         patch.object(algod_client, "NODE_ENV", network), \
+         patch.dict(os.environ, {"ALGORAND_NETWORK": network}), \
+         patch("subprocess.run", side_effect=FileNotFoundError()):
+        res = algod_client.compile_escrow_contract("approval")
+
+    assert res.startswith("#pragma version 12")
+    assert "TMPL_" not in res
+    first_intc = next(line for line in res.splitlines() if "intcblock" in line)
+    assert "200" in first_intc
+    assert expected_claim in first_intc
+    assert expected_abandonment in first_intc
+
+
+def test_deploy_escrow_script_does_not_leak_private_key(capsys):
+    import runpy
+    from pathlib import Path
+    import algosdk.account
+
+    pk, addr = algosdk.account.generate_account()
+    secret_marker = pk[:10]
+    script_path = Path(__file__).resolve().parent.parent / "gateway" / "deploy_escrow.py"
+
+    class MockAccount:
+        def __init__(self, private_key, address):
+            self.private_key = private_key
+            self.address = address
+
+    with patch("os.path.exists", return_value=False), \
+         patch.dict(os.environ, {"PLATFORM_PRIVATE_KEY": pk}), \
+         patch("gateway.algod_client.get_default_account", return_value=MockAccount(pk, addr)), \
+         patch("gateway.algod_client.deploy_escrow_on_testnet", return_value={"success": True, "message": "ok", "app_id": 1, "tx_id": "tx"}):
+        runpy.run_path(str(script_path), run_name="__main__")
+
+    captured = capsys.readouterr()
+    assert secret_marker not in captured.out
+    assert "PLATFORM_PRIVATE_KEY CONFIGURED: True" in captured.out
+
 def test_deploy_escrow_on_testnet_sandbox_error():
     with patch("gateway.algod_client.is_sandbox", return_value=True):
         res = algod_client.deploy_escrow_on_testnet()
