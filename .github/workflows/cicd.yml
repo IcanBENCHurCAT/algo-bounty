@@ -53,7 +53,7 @@ jobs:
 
     - name: Comment coverage on PR
       if: github.event_name == 'pull_request'
-      uses: MishaKav/pytest-coverage-comment@v1.13.1
+      uses: MishaKav/pytest-coverage-comment@v1.13.3
       with:
         pytest-xml-coverage-path: ./coverage.xml
         hide-report: true
